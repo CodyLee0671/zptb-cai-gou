@@ -227,7 +227,7 @@
 
       <!-- ============ ORDER EDITOR ============ -->
       <section id="view-order" hidden>
-        <button class="backlink" id="btn-back">← 返回列表 Back to list</button>
+        <button class="backlink" id="btn-back">← 返回采购单列表 · Back to Purchase Orders</button>
 
         <div class="panel">
           <h2>发货信息 <span class="en">Shipping Info</span></h2>
@@ -268,6 +268,7 @@
         <div id="cat-sections"></div>
 
         <div class="actions">
+          <button class="btn" id="btn-back-bottom">← 返回采购单列表 · Back to Purchase Orders</button>
           <button class="btn primary" id="btn-export">导出 Excel · Export Excel</button>
           <button class="btn danger" id="btn-delete-order">申请删除 · Request Delete</button>
         </div>
@@ -478,7 +479,9 @@ function openOrder(id){
   if(window.__zptbOnOpenOrder) window.__zptbOnOpenOrder();
   show("order");
 }
-$("btn-back").addEventListener("click", function(){ current = null; renderHome(); show("home"); });
+function backToList(){ current = null; renderHome(); show("home"); }
+$("btn-back").addEventListener("click", backToList);
+$("btn-back-bottom").addEventListener("click", backToList);
 function syncTransport(){
   Array.prototype.forEach.call($("seg-transport").querySelectorAll("button"), function(b){
     b.classList.toggle("on", b.getAttribute("data-t") === current.transport);
@@ -1263,6 +1266,7 @@ function setEditorEnabled(){
   $("btn-delete-order").disabled = false;
   $("btn-export").disabled = false;
   $("btn-back").disabled = false;
+  $("btn-back-bottom").disabled = false;
 }
 
 /* ---------- visibility picker (shared by the editor panel and the sync dialog) ---------- */
