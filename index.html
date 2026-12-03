@@ -147,7 +147,52 @@
       .export-mask .modal .btn{ width:100%; margin-bottom:10px; }
       .export-mask .modal .btn:last-child{ margin-bottom:0; }
       [hidden]{ display:none !important; }
+      /* ---------- cloud sync ---------- */
+      .sync-card{ background:var(--surface); border:2px solid var(--blue); border-radius:var(--radius);
+        box-shadow:var(--shadow); padding:16px; margin-bottom:20px; }
+      .sync-card .sync-meta{ font-size:13.5px; color:var(--ink2); line-height:1.7; margin-bottom:10px; }
+      .sync-card .sync-meta b{ color:var(--ink); }
+      .sync-btn{ width:100%; background:var(--green); border:1px solid var(--green); color:#fff; font-weight:700;
+        font-size:17px; border-radius:10px; padding:14px 16px; cursor:pointer; font-family:inherit; min-height:3.4rem; }
+      .sync-btn:hover{ filter:brightness(1.07); }
+      .sync-btn:disabled{ opacity:.55; cursor:wait; }
+      .sync-btn .en{ display:block; font-size:13.5px; color:#dff2e6; margin-top:2px; }
+      .sync-result{ margin-top:10px; font-size:14px; color:var(--green); font-weight:600; min-height:1.2em; }
+      .sync-result.err{ color:var(--red); }
+      .vis-users{ display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+      .vis-users label{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line);
+        border-radius:999px; padding:7px 13px; font-size:14px; cursor:pointer; background:var(--surface2); min-height:2.25rem; }
+      .vis-users label:has(input:checked){ background:var(--green-bg); border-color:var(--green); font-weight:600; }
+      .vis-users input{ width:17px; height:17px; accent-color:var(--green); }
+      .vis-note{ font-size:13px; color:var(--ink2); margin-top:8px; line-height:1.6; }
+      .sync-order-row{ border:1px solid var(--line-soft); border-radius:10px; padding:12px; margin-bottom:12px; background:var(--surface2); }
+      .sync-order-row .t{ font-weight:700; font-size:15px; margin-bottom:8px; }
+      .modal-scroll{ max-height:62vh; overflow-y:auto; margin-bottom:14px; }
+      .modal textarea{ width:100%; border:1px solid var(--line); border-radius:8px; padding:8px 10px;
+        font-size:15px; background:var(--surface); color:var(--ink); font-family:inherit; min-height:4.5rem; resize:vertical; }
     </style>
+    <script>
+    /* Cloud auth bootstrap — runs before the app: no token (and no login code
+       coming back from the hub) means go to the hub login first. On the first
+       login of this cloud version, old on-device data is cleared so the site
+       starts fresh from the server (per the migration decision). */
+    (function(){
+      var API_NEXT = "https://zptb-hub.1316668677.workers.dev/";
+      var hasCode = false, token = null;
+      try{
+        hasCode = new URLSearchParams(window.location.search).has("code");
+        token = window.localStorage.getItem("zptb_token");
+        if((token || hasCode) && !window.localStorage.getItem("zptb_purchase_cloud_v1")){
+          window.localStorage.removeItem("zptb_purchase_v1");
+          window.localStorage.removeItem("zptb_purchase_last_sync");
+          window.localStorage.setItem("zptb_purchase_cloud_v1", "1");
+        }
+      }catch(e){}
+      if(!token && !hasCode){
+        window.location.replace(API_NEXT + "?next=" + encodeURIComponent(window.location.href));
+      }
+    })();
+    </script>
   </head>
   <body>
     <header class="top">
@@ -156,8 +201,8 @@
       <p>国内采购发货单 · Purchase &amp; Shipping List</p>
       <a class="hub-btn" href="https://zptb-hub.1316668677.workers.dev/">← 返回工作台 <span class="en">Back to Workbench</span></a>
     </header>
-    <div class="backup-note">数据只保存在这台设备的浏览器里，请导出 Excel 发给文员并留作备份。<br />
-      <span>Data is saved in this device's browser only — export the Excel file to the clerk and keep a backup.</span></div>
+    <div class="backup-note">数据先存在本机；填完后点「一键上传服务器」，别人才能看到。<br />
+      <span>Data is saved on this device first. After entering data, tap “Upload to Server” so others can see it.</span></div>
 
     <main>
       <!-- ============ HOME ============ -->
@@ -166,6 +211,16 @@
           <button class="big-new" id="btn-new">＋ 新建采购单<span class="en">New Purchase Order</span></button>
           <button class="big-import" id="btn-import">导入采购单<span class="en">Import Purchase Order</span></button>
         </div>
+        <div class="sync-card" id="sync-card">
+          <div class="sync-meta">
+            <span id="sync-user"></span>
+            待上传 <b id="sync-pending">0</b> 条 · 上次同步：<b id="sync-last">从未 Never</b><br />
+            <span class="en">Pending uploads &amp; last sync time. Nothing is uploaded until you tap the button.</span>
+          </div>
+          <button class="sync-btn" id="btn-sync">一键上传服务器<span class="en">Upload to Server</span></button>
+          <div class="sync-result" id="sync-result"></div>
+        </div>
+        <div class="empty" id="perm-note" hidden>你没有查看采购单的权限。<br /><span class="en">You don't have permission to view purchase orders.</span></div>
         <div class="sec-title">采购单列表 <span class="en">Purchase Orders</span></div>
         <div id="order-list"></div>
       </section>
@@ -199,11 +254,22 @@
           </div>
         </div>
 
+        <div class="panel" id="vis-panel">
+          <h2>这张单给谁看 <span class="en">Who can see this order</span></h2>
+          <div class="seg" id="seg-vis">
+            <button type="button" data-v="all">所有人可见 Everyone</button>
+            <button type="button" data-v="some">指定人员 Specific people</button>
+          </div>
+          <div class="vis-users" id="vis-users" hidden></div>
+          <div class="vis-note">管理员永远能看到所有采购单。上传服务器后，按这里的设置给其他人看。<br />
+            <span class="en">Admins can always see every order. After upload, the order is shared according to this setting.</span></div>
+        </div>
+
         <div id="cat-sections"></div>
 
         <div class="actions">
           <button class="btn primary" id="btn-export">导出 Excel · Export Excel</button>
-          <button class="btn danger" id="btn-delete-order">删除这张采购单 · Delete</button>
+          <button class="btn danger" id="btn-delete-order">申请删除 · Request Delete</button>
         </div>
       </section>
     </main>
@@ -226,6 +292,33 @@
         <a class="btn primary" id="exp-dl" href="#">下载 Excel 表格 · Download Excel</a>
         <button class="btn" id="exp-share">分享 / 保存到文件 · Share / Save</button>
         <button class="btn" id="exp-close">关闭 Close</button>
+      </div>
+    </div>
+    <div class="modal-mask" id="sync-mask" style="z-index:56">
+      <div class="modal" style="max-width:520px">
+        <h3>上传前选好给谁看 <span class="en">Choose who can see each order</span></h3>
+        <p>下面是待上传的采购单，先选好每张单的可见范围，再点「开始上传」。<br />
+          <span class="en">Pick the visibility for each pending order, then tap Start Upload.</span></p>
+        <div class="modal-scroll" id="sync-list"></div>
+        <div class="row">
+          <button class="btn" id="sync-cancel">取消 Cancel</button>
+          <button class="btn primary" id="sync-go">开始上传 Start Upload</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-mask" id="delreq-mask" style="z-index:57">
+      <div class="modal">
+        <h3>申请删除 <span class="en">Request Delete</span></h3>
+        <p>采购单上传到服务器后不能直接删除。提交申请后，管理员在工作台批准，下一轮同步时这张单才会从本机删掉。<br />
+          <span class="en">Once uploaded, an order can't be deleted directly. An admin approves the request in the Workbench; the order is removed here on the next sync.</span></p>
+        <div class="field" style="margin-bottom:14px">
+          <label for="delreq-reason">删除原因 <span class="en">Reason</span></label>
+          <textarea id="delreq-reason" placeholder="选填 Optional"></textarea>
+        </div>
+        <div class="row">
+          <button class="btn" id="delreq-cancel">取消 Cancel</button>
+          <button class="btn danger" id="delreq-ok">提交申请 Submit</button>
+        </div>
       </div>
     </div>
     <div class="toast" id="toast"></div>
@@ -272,17 +365,25 @@ var UNITS_WT = [["kg","kg"],["g","g"],["吨","t"],["斤","jin"]];
 /* ================= state ================= */
 var LS_KEY = "zptb_purchase_v1";
 function uid(){ return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function uuid(){
+  if(window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function(c){
+    var r = Math.random() * 16 | 0;
+    return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
 function todayStr(){ var d=new Date(); function p(n){ return (n<10?"0":"")+n; } return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate()); }
 function loadState(){
   try{
     var raw = localStorage.getItem(LS_KEY);
-    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; return s; } }
+    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; if(!s.dirty) s.dirty = {}; if(!s.photoKeys) s.photoKeys = {}; return s; } }
   }catch(e){}
-  return { orders: [], customSubs: {} };
+  return { orders: [], customSubs: {}, dirty: {}, photoKeys: {} };
 }
 var state = loadState();
 var saveWarned = false;
 function save(){
+  if(current && !window.__zptbApplying){ if(!state.dirty) state.dirty = {}; state.dirty[current.id] = true; }
   try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }
   catch(e){ if(!saveWarned){ saveWarned = true; toast("照片太多存不下了，请删掉一些照片再试 · Storage full — remove some photos"); } }
 }
@@ -299,8 +400,8 @@ function newRow(catId){
     remark: "", photos: [] };
 }
 function newOrder(){
-  return { id: uid(), transport: "sea", shipDate: todayStr(), eta: "", container: "",
-    createdAt: Date.now(), rows: [] };
+  return { id: uuid(), transport: "sea", shipDate: todayStr(), eta: "", container: "",
+    createdAt: Date.now(), visible_to: null, rows: [] };
 }
 function getOrder(id){ for(var i=0;i<state.orders.length;i++) if(state.orders[i].id===id) return state.orders[i]; return null; }
 var current = null; /* order being edited */
@@ -353,7 +454,10 @@ function renderHome(){
 }
 $("btn-new").addEventListener("click", function(){
   var o = newOrder();
-  state.orders.push(o); save();
+  state.orders.push(o);
+  if(!state.dirty) state.dirty = {};
+  state.dirty[o.id] = true;
+  save();
   openOrder(o.id);
 });
 
@@ -371,6 +475,7 @@ function openOrder(id){
   $("f-container").value = current.container || "";
   syncTransport();
   renderRows();
+  if(window.__zptbOnOpenOrder) window.__zptbOnOpenOrder();
   show("order");
 }
 $("btn-back").addEventListener("click", function(){ current = null; renderHome(); show("home"); });
@@ -568,13 +673,10 @@ $("file-photo").addEventListener("change", function(){
   });
 });
 
-/* ================= delete order ================= */
+/* ================= delete order → request delete (admin approves in the Workbench) ================= */
 $("btn-delete-order").addEventListener("click", function(){
   if(!current) return;
-  askConfirm("删除这张采购单？ Delete this order?", "发货 " + fmtDate(current.shipDate) + " · 共 " + current.rows.length + " 项，删了不能恢复。", function(){
-    state.orders = state.orders.filter(function(o){ return o.id !== current.id; });
-    current = null; save(); renderHome(); show("home"); toast("已删除 Deleted");
-  });
+  if(window.__zptbRequestDelete) window.__zptbRequestDelete(current);
 });
 
 renderHome();
@@ -1072,6 +1174,8 @@ function importPurchaseFiles(files){
         var order = orderFromParsed(parsed);
         order.createdAt = Date.now() + ok;
         state.orders.push(order);
+        if(!state.dirty) state.dirty = {};
+        state.dirty[order.id] = true;
         ok++;
       }).catch(function(){ fail++; });
     });
@@ -1091,6 +1195,429 @@ $("btn-import").addEventListener("click", function(){
 $("file-import").addEventListener("change", function(){
   if(this.files && this.files.length) importPurchaseFiles(this.files);
 });
+</script>
+
+<script>
+"use strict";
+/* ================= ZPTB shared cloud: login, manual sync, visibility, delete requests =================
+   Manual sync only — nothing is uploaded or downloaded automatically.
+   Data stays on this device until the user taps “一键上传服务器 / Upload to Server”. */
+var API_BASE = "https://zptb-api.1316668677.workers.dev";
+var HUB_URL = "https://zptb-hub.1316668677.workers.dev/";
+var TOKEN_KEY = "zptb_token";
+var LAST_SYNC_KEY = "zptb_purchase_last_sync";
+var cloudUser = null;      /* current user from GET /api/auth/me */
+var cloudPerms = null;     /* procurement permissions object, if the API provides one */
+var cloudUsers = [];       /* account list from GET /api/users, for the visibility picker */
+var syncBusy = false;
+
+function getToken(){ try{ return localStorage.getItem(TOKEN_KEY); }catch(e){ return null; } }
+function goLogin(){
+  try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+  window.location.replace(HUB_URL + "?next=" + encodeURIComponent(window.location.href));
+}
+function apiFetch(path, opts){
+  opts = opts || {};
+  var headers = {};
+  if(opts.headers) for(var k in opts.headers) headers[k] = opts.headers[k];
+  var t = getToken();
+  if(t) headers["Authorization"] = "Bearer " + t;
+  return fetch(API_BASE + path, { method: opts.method || "GET", headers: headers, body: opts.body })
+    .then(function(res){
+      if(res.status === 401){ goLogin(); throw new Error("unauthorized"); }
+      return res;
+    });
+}
+function apiJson(path, opts){
+  return apiFetch(path, opts).then(function(res){
+    return res.text().then(function(txt){
+      var j = null;
+      try{ j = txt ? JSON.parse(txt) : null; }catch(e){}
+      if(!res.ok) throw new Error((j && (j.error || j.message)) || ("HTTP " + res.status));
+      return j;
+    });
+  });
+}
+
+/* ---------- permissions ---------- */
+function perm(key){
+  if(!cloudPerms) return true;
+  var v = cloudPerms[key];
+  return typeof v === "boolean" ? v : true;
+}
+function applyPermissions(){
+  if(!perm("view")){
+    $("order-list").hidden = true;
+    $("perm-note").hidden = false;
+    $("btn-new").hidden = true;
+    $("btn-import").hidden = true;
+  }
+  if(!perm("create")){ $("btn-new").hidden = true; $("btn-import").hidden = true; }
+  if(!perm("export")){ $("btn-export").hidden = true; }
+}
+function setEditorEnabled(){
+  var editable = perm("edit");
+  var host = $("view-order");
+  Array.prototype.forEach.call(host.querySelectorAll("input, select, textarea"), function(el){ el.disabled = !editable; });
+  Array.prototype.forEach.call(host.querySelectorAll(".seg button, .add-row-btn, .photo-add, .icon-btn, [data-del-photo]"), function(el){ el.disabled = !editable; });
+  $("btn-delete-order").disabled = false;
+  $("btn-export").disabled = false;
+  $("btn-back").disabled = false;
+}
+
+/* ---------- visibility picker (shared by the editor panel and the sync dialog) ---------- */
+function userLabel(u){
+  var s = u.username || u.name || String(u.id);
+  if(u.duty) s += "（" + u.duty + "）";
+  else if(u.role === "admin") s += "（管理员）";
+  return s;
+}
+function visUsersHtml(selectedIds, namePrefix){
+  if(!cloudUsers.length) return '<span class="vis-note">账号列表没有加载出来，只能设为所有人可见。<br />Account list unavailable — “Everyone” only.</span>';
+  return cloudUsers.map(function(u){
+    var checked = selectedIds && selectedIds.indexOf(u.id) >= 0 ? " checked" : "";
+    return '<label><input type="checkbox" name="' + namePrefix + '" value="' + esc(String(u.id)) + '"' + checked + " />" + esc(userLabel(u)) + "</label>";
+  }).join("");
+}
+function renderVisPanel(){
+  if(!current) return;
+  var specific = Array.isArray(current.visible_to);
+  Array.prototype.forEach.call($("seg-vis").querySelectorAll("button"), function(b){
+    b.classList.toggle("on", (b.getAttribute("data-v") === "some") === specific);
+  });
+  var box = $("vis-users");
+  box.hidden = !specific;
+  if(specific) box.innerHTML = visUsersHtml(current.visible_to, "vis-user");
+  Array.prototype.forEach.call(box.querySelectorAll("input[type=checkbox]"), function(cb){
+    cb.addEventListener("change", function(){
+      var ids = [];
+      Array.prototype.forEach.call(box.querySelectorAll("input[type=checkbox]:checked"), function(c){
+        var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
+      });
+      current.visible_to = ids;
+      save();
+    });
+  });
+}
+Array.prototype.forEach.call($("seg-vis").querySelectorAll("button"), function(b){
+  b.addEventListener("click", function(){
+    if(!current) return;
+    current.visible_to = b.getAttribute("data-v") === "some" ? (Array.isArray(current.visible_to) ? current.visible_to : []) : null;
+    save();
+    renderVisPanel();
+  });
+});
+window.__zptbOnOpenOrder = function(){ renderVisPanel(); setEditorEnabled(); };
+
+/* ---------- sync bar ---------- */
+function pendingOrders(){
+  if(!state.dirty) return [];
+  return state.orders.filter(function(o){ return state.dirty[o.id]; });
+}
+function fmtSyncTime(iso){
+  if(!iso) return "从未 Never";
+  var d = new Date(iso);
+  if(isNaN(d.getTime())) return "从未 Never";
+  function p(n){ return (n < 10 ? "0" : "") + n; }
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function updateSyncBar(){
+  var n = pendingOrders().length;
+  $("sync-pending").textContent = n;
+  var last = null;
+  try{ last = localStorage.getItem(LAST_SYNC_KEY); }catch(e){}
+  $("sync-last").textContent = fmtSyncTime(last);
+  if(cloudUser){
+    $("sync-user").innerHTML = "当前用户 <b>" + esc(cloudUser.username || "") + "</b>" +
+      (cloudUser.duty ? " · " + esc(cloudUser.duty) : "") + "<br />";
+  }
+}
+var __origRenderHome = renderHome;
+renderHome = function(){ __origRenderHome(); updateSyncBar(); };
+
+/* ---------- photos ---------- */
+function photoHash(s){
+  var h1 = 5381, h2 = 0;
+  for(var i = 0; i < s.length; i++){ h1 = ((h1 << 5) + h1 + s.charCodeAt(i)) | 0; h2 = (h2 * 31 + s.charCodeAt(i)) | 0; }
+  return s.length + "_" + (h1 >>> 0).toString(36) + "_" + (h2 >>> 0).toString(36);
+}
+function dataUrlToBytes(u){
+  var b64 = (u || "").split(",")[1] || "";
+  var bin = atob(b64);
+  var arr = new Uint8Array(bin.length);
+  for(var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr;
+}
+function uploadPhoto(dataUrl){
+  if(!state.photoKeys) state.photoKeys = {};
+  var h = photoHash(dataUrl);
+  if(state.photoKeys[h]) return Promise.resolve(state.photoKeys[h]);
+  return apiFetch("/api/photos", {
+    method: "POST",
+    headers: { "X-Photo-Site": "procurement", "X-Photo-Id": uuid(), "Content-Type": "image/jpeg" },
+    body: dataUrlToBytes(dataUrl)
+  }).then(function(res){
+    return res.text().then(function(txt){
+      if(!res.ok) throw new Error("photo upload failed: HTTP " + res.status);
+      var key = txt;
+      try{ var j = JSON.parse(txt); key = j.key || j.id || j.photo_key || j.name || txt; }catch(e){}
+      if(!key) throw new Error("photo upload: no key returned");
+      state.photoKeys[h] = key;
+      return key;
+    });
+  });
+}
+/* prepare a copy of the order for pushing: local data-URL photos become server keys */
+function prepareOrderForPush(order){
+  var copy = JSON.parse(JSON.stringify(order));
+  var jobs = [];
+  copy.rows.forEach(function(row){
+    (row.photos || []).forEach(function(p, i){
+      if(typeof p === "string" && p.indexOf("data:") === 0){
+        jobs.push(uploadPhoto(p).then(function(key){ row.photos[i] = key; }));
+      }
+    });
+  });
+  return Promise.all(jobs).then(function(){ return copy; });
+}
+function fetchPhotoAsDataUrl(key){
+  return apiFetch("/api/photos/" + encodeURIComponent(key) + "?site=procurement")
+    .then(function(res){
+      if(!res.ok) throw new Error("photo fetch failed");
+      return res.blob();
+    })
+    .then(function(blob){
+      return new Promise(function(resolve, reject){
+        var r = new FileReader();
+        r.onload = function(){ resolve(r.result); };
+        r.onerror = reject;
+        r.readAsDataURL(blob);
+      });
+    });
+}
+/* pulled orders carry photo keys — fetch them back to data URLs so they display
+   and export exactly like local photos; a failed fetch keeps the key to retry next sync */
+function hydrateOrderPhotos(order){
+  var jobs = [];
+  (order.rows || []).forEach(function(row){
+    (row.photos || []).forEach(function(p, i){
+      if(typeof p === "string" && p && p.indexOf("data:") !== 0){
+        jobs.push(fetchPhotoAsDataUrl(p).then(function(d){ row.photos[i] = d; }, function(){}));
+      }
+    });
+  });
+  return Promise.all(jobs).then(function(){ return order; });
+}
+
+/* ---------- sync dialog: choose visibility per pending order, then upload ---------- */
+$("btn-sync").addEventListener("click", function(){
+  if(syncBusy) return;
+  var pending = pendingOrders();
+  if(!pending.length){ doSync(); return; }
+  var host = $("sync-list");
+  host.innerHTML = pending.map(function(o, idx){
+    var specific = Array.isArray(o.visible_to);
+    return '<div class="sync-order-row" data-sync-order="' + esc(o.id) + '">' +
+      '<div class="t">' + fmtDate(o.shipDate) + " · " + (o.transport === "sea" ? "海运 Sea" : "空运 Air") +
+      " · " + o.rows.length + " 项</div>" +
+      '<div class="seg" data-sync-seg="' + idx + '">' +
+      '<button type="button" data-v="all"' + (!specific ? ' class="on"' : "") + '>所有人可见 Everyone</button>' +
+      '<button type="button" data-v="some"' + (specific ? ' class="on"' : "") + '>指定人员 Specific</button></div>' +
+      '<div class="vis-users" data-sync-users="' + idx + '"' + (specific ? "" : " hidden") + ">" +
+      visUsersHtml(o.visible_to, "sync-user-" + idx) + "</div></div>";
+  }).join("");
+  pending.forEach(function(o, idx){
+    var seg = host.querySelector('[data-sync-seg="' + idx + '"]');
+    var usersBox = host.querySelector('[data-sync-users="' + idx + '"]');
+    Array.prototype.forEach.call(seg.querySelectorAll("button"), function(b){
+      b.addEventListener("click", function(){
+        Array.prototype.forEach.call(seg.querySelectorAll("button"), function(x){ x.classList.remove("on"); });
+        b.classList.add("on");
+        usersBox.hidden = b.getAttribute("data-v") !== "some";
+      });
+    });
+  });
+  $("sync-mask").classList.add("open");
+});
+$("sync-cancel").addEventListener("click", function(){ $("sync-mask").classList.remove("open"); });
+$("sync-go").addEventListener("click", function(){
+  var pending = pendingOrders();
+  pending.forEach(function(o, idx){
+    var rowEl = $("sync-list").querySelector('[data-sync-order="' + o.id + '"]');
+    if(!rowEl) return;
+    var onBtn = rowEl.querySelector('[data-sync-seg="' + idx + '"] button.on');
+    if(onBtn && onBtn.getAttribute("data-v") === "some"){
+      var ids = [];
+      Array.prototype.forEach.call(rowEl.querySelectorAll('input[name="sync-user-' + idx + '"]:checked'), function(c){
+        var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
+      });
+      o.visible_to = ids;
+    } else {
+      o.visible_to = null;
+    }
+  });
+  save();
+  $("sync-mask").classList.remove("open");
+  doSync();
+});
+
+/* ---------- the sync itself: push local changes, then pull others' ---------- */
+function doSync(){
+  if(syncBusy) return;
+  syncBusy = true;
+  var btn = $("btn-sync");
+  var result = $("sync-result");
+  btn.disabled = true;
+  result.classList.remove("err");
+  result.textContent = "同步中… Syncing…";
+  var pending = pendingOrders();
+  var uploaded = 0, downloaded = 0, photoFailed = 0;
+
+  var prepJobs = pending.map(function(o){
+    return prepareOrderForPush(o).then(
+      function(copy){ return { order: o, copy: copy }; },
+      function(){ photoFailed++; return null; }
+    );
+  });
+
+  Promise.all(prepJobs).then(function(prepared){
+    var ready = prepared.filter(function(x){ return !!x; });
+    if(!ready.length) return null;
+    var changes = ready.map(function(x){
+      return { table: "purchase_orders", id: x.order.id, data: x.copy, deleted: 0 };
+    });
+    return apiJson("/api/sync/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ changes: changes })
+    }).then(function(){
+      uploaded = ready.length;
+      ready.forEach(function(x){ delete state.dirty[x.order.id]; });
+    });
+  }).then(function(){
+    var since = "";
+    try{ since = localStorage.getItem(LAST_SYNC_KEY) || ""; }catch(e){}
+    return apiJson("/api/sync/pull?since=" + encodeURIComponent(since));
+  }).then(function(pullRes){
+    var changes = (pullRes && (pullRes.changes || pullRes.rows || pullRes.data)) || [];
+    var serverNow = (pullRes && (pullRes.now || pullRes.server_time || pullRes.serverTime)) || new Date().toISOString();
+    var jobs = [];
+    window.__zptbApplying = true;
+    changes.forEach(function(ch){
+      if(!ch || (ch.table && ch.table !== "purchase_orders")) return;
+      var isDel = ch.deleted === 1 || ch.deleted === true;
+      if(isDel){
+        state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
+        if(state.dirty) delete state.dirty[ch.id];
+        if(current && current.id === ch.id) current = null;
+        downloaded++;
+        return;
+      }
+      var data = ch.data;
+      if(typeof data === "string"){ try{ data = JSON.parse(data); }catch(e){ data = null; } }
+      if(!data || !data.id) return;
+      if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
+      jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
+        var found = false;
+        state.orders = state.orders.map(function(o){
+          if(o.id === hydrated.id){ found = true; return hydrated; }
+          return o;
+        });
+        if(!found) state.orders.push(hydrated);
+        downloaded++;
+      }));
+    });
+    return Promise.all(jobs).then(function(){
+      window.__zptbApplying = false;
+      try{ localStorage.setItem(LAST_SYNC_KEY, serverNow); }catch(e){}
+      save();
+    });
+  }).then(function(){
+    syncBusy = false;
+    btn.disabled = false;
+    renderHome();
+    if(!$("view-order").hidden && current) renderVisPanel();
+    var msg = "上传 " + uploaded + " 条，下载 " + downloaded + " 条 · Uploaded " + uploaded + ", downloaded " + downloaded;
+    if(photoFailed) msg += "；" + photoFailed + " 张单的照片没传上去，下次同步再传 · " + photoFailed + " order(s) kept for photo retry";
+    result.textContent = msg;
+    toast(msg);
+  }).catch(function(err){
+    window.__zptbApplying = false;
+    syncBusy = false;
+    btn.disabled = false;
+    result.classList.add("err");
+    result.textContent = "同步失败，请检查网络后再点一次 · Sync failed — check the connection and tap again";
+    toast("同步失败 · Sync failed");
+  });
+}
+
+/* ---------- delete request ---------- */
+window.__zptbRequestDelete = function(order){
+  $("delreq-reason").value = "";
+  $("delreq-mask").classList.add("open");
+  $("delreq-ok").onclick = function(){
+    var reason = $("delreq-reason").value.trim();
+    $("delreq-ok").disabled = true;
+    apiJson("/api/delete-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table: "purchase_orders", row_id: order.id, reason: reason })
+    }).then(function(){
+      $("delreq-ok").disabled = false;
+      $("delreq-mask").classList.remove("open");
+      toast("删除申请已提交，等管理员批准 · Delete request sent — waiting for admin approval");
+    }).catch(function(){
+      $("delreq-ok").disabled = false;
+      toast("提交失败，请检查网络后重试 · Failed — check the connection and retry");
+    });
+  };
+};
+$("delreq-cancel").addEventListener("click", function(){ $("delreq-mask").classList.remove("open"); });
+
+/* ---------- startup: exchange the hub login code, then load user + accounts ---------- */
+function initCloud(){
+  apiJson("/api/auth/me").then(function(me){
+    cloudUser = (me && (me.user || me)) || null;
+    var perms = (cloudUser && cloudUser.permissions) || (me && me.permissions) || null;
+    if(perms) cloudPerms = perms.procurement || perms.purchasing || perms;
+    applyPermissions();
+    updateSyncBar();
+    if(current) setEditorEnabled();
+    return apiJson("/api/users").catch(function(){ return null; });
+  }).then(function(list){
+    var arr = Array.isArray(list) ? list : (list && (list.users || list.data)) || [];
+    cloudUsers = arr.filter(function(u){ return u && u.id != null; });
+    if(current) renderVisPanel();
+    updateSyncBar();
+  }).catch(function(){ /* apiFetch already redirects to login on 401 */ });
+}
+(function boot(){
+  var code = null;
+  try{ code = new URLSearchParams(window.location.search).get("code"); }catch(e){}
+  if(code){
+    fetch(API_BASE + "/api/auth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code })
+    }).then(function(res){
+      return res.text().then(function(txt){
+        var j = null;
+        try{ j = txt ? JSON.parse(txt) : null; }catch(e){}
+        if(!res.ok || !j || !(j.token || j.access_token)) throw new Error("exchange failed");
+        try{ localStorage.setItem(TOKEN_KEY, j.token || j.access_token); }catch(e){}
+        try{
+          var url = new URL(window.location.href);
+          url.searchParams.delete("code");
+          window.history.replaceState(null, "", url.toString());
+        }catch(e){}
+        initCloud();
+      });
+    }).catch(function(){ goLogin(); });
+  } else if(getToken()){
+    initCloud();
+  }
+  updateSyncBar();
+})();
 </script>
   </body>
 </html>
