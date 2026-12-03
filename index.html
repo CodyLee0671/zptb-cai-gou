@@ -89,16 +89,16 @@
       .backlink{ background:none; border:none; color:var(--blue); font-size:15px; cursor:pointer; padding:10px 6px;
         font-family:inherit; min-height:3.1rem; margin-bottom:6px; }
       .panel{ background:var(--surface); border:1px solid var(--line-soft); border-radius:var(--radius);
-        box-shadow:var(--shadow); padding:24px 22px; margin-bottom:22px; }
+        box-shadow:var(--shadow); padding:24px 22px; margin-bottom:22px; overflow:hidden; }
       .panel h2{ font-size:16.5px; margin:0 0 18px; line-height:1.5; }
-      .grid{ display:grid; grid-template-columns:1fr 1fr; gap:18px 16px; }
+      .grid{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:18px 16px; }
       .grid > *{ min-width:0; }
-      @media (max-width:560px){ .grid{ grid-template-columns:1fr; } }
+      @media (max-width:560px){ .grid{ grid-template-columns:minmax(0,1fr); } }
       .field{ min-width:0; }
       .field label{ display:block; font-size:13.5px; font-weight:600; margin-bottom:8px; line-height:1.5; }
-      .field input, .field select, .field textarea{ width:100%; max-width:100%; min-width:0; border:1px solid var(--line); border-radius:8px;
+      .field input, .field select, .field textarea{ width:100%; max-width:100%; min-width:0; box-sizing:border-box; border:1px solid var(--line); border-radius:8px;
         padding:11px 12px; font-size:15px; line-height:1.5; background:var(--surface); color:var(--ink); font-family:inherit; }
-      .field input[type="date"]{ display:block; }
+      .field input[type="date"]{ display:block; width:100%; max-width:100%; min-width:0; box-sizing:border-box; overflow:hidden; }
       .field textarea{ min-height:3.2rem; resize:vertical; }
       .seg{ display:flex; gap:10px; }
       .seg button{ flex:1; border:1px solid var(--line); background:var(--surface2); color:var(--ink2);
@@ -110,7 +110,7 @@
       .cat-head h3{ font-size:17px; margin:0; flex:1; line-height:1.5; }
       .cat-head .count{ font-size:13px; color:var(--ink2); }
       .item{ background:var(--surface); border:1px solid var(--line-soft); border-radius:var(--radius);
-        box-shadow:var(--shadow); padding:22px 22px 20px; margin-bottom:18px; line-height:1.6; }
+        box-shadow:var(--shadow); padding:22px 22px 20px; margin-bottom:18px; line-height:1.6; overflow:hidden; }
       .item-top{ display:flex; align-items:center; gap:12px; margin-bottom:18px; }
       .item-top .idx{ width:26px; height:26px; border-radius:50%; background:var(--navy); color:#fff; font-size:13px;
         font-weight:700; display:flex; align-items:center; justify-content:center; flex:none; }
@@ -381,9 +381,9 @@ function todayStr(){ var d=new Date(); function p(n){ return (n<10?"0":"")+n; } 
 function loadState(){
   try{
     var raw = localStorage.getItem(LS_KEY);
-    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; if(!s.dirty) s.dirty = {}; if(!s.photoKeys) s.photoKeys = {}; return s; } }
+    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; if(!s.dirty) s.dirty = {}; if(!s.photoKeys) s.photoKeys = {}; if(!s.serverKnown) s.serverKnown = {}; return s; } }
   }catch(e){}
-  return { orders: [], customSubs: {}, dirty: {}, photoKeys: {} };
+  return { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
 }
 var state = loadState();
 var saveWarned = false;
@@ -416,9 +416,9 @@ function $(id){ return document.getElementById(id); }
 function esc(s){ return (s == null ? "" : String(s)).replace(/[&<>"']/g, function(c){
   return { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]; }); }
 var toastTimer = null;
-function toast(msg){
+function toast(msg, dur){
   var el = $("toast"); el.textContent = msg; el.classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(function(){ el.classList.remove("show"); }, 2600);
+  clearTimeout(toastTimer); toastTimer = setTimeout(function(){ el.classList.remove("show"); }, dur || 2600);
 }
 var confirmCb = null;
 function askConfirm(title, text, cb){
@@ -1315,7 +1315,7 @@ Array.prototype.forEach.call($("seg-vis").querySelectorAll("button"), function(b
     renderVisPanel();
   });
 });
-window.__zptbOnOpenOrder = function(){ renderVisPanel(); setEditorEnabled(); };
+window.__zptbOnOpenOrder = function(){ renderVisPanel(); setEditorEnabled(); updateDeleteBtn(); };
 
 /* ---------- sync bar ---------- */
 function pendingOrders(){
@@ -1500,7 +1500,11 @@ function doSync(){
       body: JSON.stringify({ changes: changes })
     }).then(function(){
       uploaded = ready.length;
-      ready.forEach(function(x){ delete state.dirty[x.order.id]; });
+      ready.forEach(function(x){
+        delete state.dirty[x.order.id];
+        if(!state.serverKnown) state.serverKnown = {};
+        state.serverKnown[x.order.id] = true; /* the server now has this order */
+      });
     });
   }).then(function(){
     var since = "";
@@ -1517,6 +1521,7 @@ function doSync(){
       if(isDel){
         state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
         if(state.dirty) delete state.dirty[ch.id];
+        if(state.serverKnown) delete state.serverKnown[ch.id];
         if(current && current.id === ch.id) current = null;
         downloaded++;
         return;
@@ -1524,6 +1529,8 @@ function doSync(){
       var data = ch.data;
       if(typeof data === "string"){ try{ data = JSON.parse(data); }catch(e){ data = null; } }
       if(!data || !data.id) return;
+      if(!state.serverKnown) state.serverKnown = {};
+      state.serverKnown[data.id] = true; /* this order came from the server */
       if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
       jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
         var found = false;
@@ -1559,21 +1566,61 @@ function doSync(){
   });
 }
 
-/* ---------- delete request ---------- */
+/* ---------- delete: orders the server knows need an admin-approved request;
+   orders that only exist on this device are deleted locally right away ---------- */
+function isServerKnown(order){
+  if(!order) return false;
+  if(state.serverKnown && state.serverKnown[order.id]) return true;
+  /* Fallback for orders synced before this tracking existed: locally created
+     or imported orders are always flagged dirty until a successful upload,
+     so an order with no dirty flag reached this device from the server. */
+  return !(state.dirty && state.dirty[order.id]);
+}
+function updateDeleteBtn(){
+  if(!current) return;
+  $("btn-delete-order").textContent = isServerKnown(current) ? "申请删除 · Request Delete" : "删除 · Delete";
+}
 window.__zptbRequestDelete = function(order){
+  if(!isServerKnown(order)){
+    askConfirm("删除这张采购单？ Delete this order?",
+      "这张单还没上传到服务器，只存在这台设备上，可以直接删除，不用等管理员批准。删除后不能恢复。 · This order hasn't been uploaded yet — it only exists on this device, so it can be deleted directly without admin approval. This can't be undone.",
+      function(){
+        state.orders = state.orders.filter(function(o){ return o.id !== order.id; });
+        if(state.dirty) delete state.dirty[order.id];
+        if(state.serverKnown) delete state.serverKnown[order.id];
+        backToList();
+        save();
+        toast("已删除 Deleted");
+      });
+    return;
+  }
   $("delreq-reason").value = "";
   $("delreq-mask").classList.add("open");
   $("delreq-ok").onclick = function(){
     var reason = $("delreq-reason").value.trim();
     $("delreq-ok").disabled = true;
-    apiJson("/api/delete-requests", {
+    apiFetch("/api/delete-requests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ table: "purchase_orders", row_id: order.id, reason: reason })
-    }).then(function(){
-      $("delreq-ok").disabled = false;
-      $("delreq-mask").classList.remove("open");
-      toast("删除申请已提交，等管理员批准 · Delete request sent — waiting for admin approval");
+    }).then(function(res){
+      return res.text().then(function(txt){
+        var j = null;
+        try{ j = txt ? JSON.parse(txt) : null; }catch(e){}
+        $("delreq-ok").disabled = false;
+        if(res.ok){
+          $("delreq-mask").classList.remove("open");
+          toast("删除申请已提交，等管理员批准 · Delete request sent — waiting for admin approval");
+          return;
+        }
+        var code = (j && (j.error || j.message)) || "";
+        if(res.status === 404 || code === "row_not_found"){
+          $("delreq-mask").classList.remove("open");
+          toast("这张单在服务器上找不到，可能还没上传，或已经删掉了。请先点一键上传服务器同步一次再试 · This order wasn't found on the server — it may not have been uploaded yet, or was already deleted. Tap “Upload to Server” to sync first, then try again.", 7000);
+          return;
+        }
+        toast("提交失败，请重试 · Failed — please retry");
+      });
     }).catch(function(){
       $("delreq-ok").disabled = false;
       toast("提交失败，请检查网络后重试 · Failed — check the connection and retry");
