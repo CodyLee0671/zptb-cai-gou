@@ -187,20 +187,16 @@
     </style>
     <script>
     /* Cloud auth bootstrap — runs before the app: no token (and no login code
-       coming back from the hub) means go to the hub login first. On the first
-       login of this cloud version, old on-device data is cleared so the site
-       starts fresh from the server (per the migration decision). */
+       coming back from the hub) means go to the hub login first. Clearing of
+       old on-device data on the first cloud login happens later, in the cloud
+       script, only after the login has actually succeeded — a failed login
+       must never wipe unsynced local orders. */
     (function(){
       var API_NEXT = "https://zptb-hub.1316668677.workers.dev/";
       var hasCode = false, token = null;
       try{
         hasCode = new URLSearchParams(window.location.search).has("code");
         token = window.localStorage.getItem("zptb_token");
-        if((token || hasCode) && !window.localStorage.getItem("zptb_purchase_cloud_v1")){
-          window.localStorage.removeItem("zptb_purchase_v1");
-          window.localStorage.removeItem("zptb_purchase_last_sync");
-          window.localStorage.setItem("zptb_purchase_cloud_v1", "1");
-        }
       }catch(e){}
       if(!token && !hasCode){
         window.location.replace(API_NEXT + "?next=" + encodeURIComponent(window.location.href));
@@ -441,6 +437,31 @@ $("modal-ok").addEventListener("click", function(){
   if(confirmCb){ var cb = confirmCb; confirmCb = null; cb(); }
 });
 function fmtDate(s){ return s ? s : "—"; }
+/* validation shared by export and upload: bad quantities/dates must not leave the device */
+function validateOrder(o){
+  var problems = [];
+  if(!o) return problems;
+  if(!o.shipDate) problems.push("发货时间没填 Ship date missing");
+  if(o.eta && o.shipDate && o.eta < o.shipDate) problems.push("预计到达时间早于发货时间 ETA is before the ship date");
+  (o.rows || []).forEach(function(r, i){
+    var n = Number(r.value);
+    if(r.value === "" || r.value == null || !isFinite(n) || n <= 0)
+      problems.push("第 " + (i + 1) + " 行数量无效（空 / 0 / 负数）Row " + (i + 1) + ": quantity is empty, zero or negative");
+    if(r.low_stock_threshold !== "" && r.low_stock_threshold != null){
+      var lt = Number(r.low_stock_threshold);
+      if(!isFinite(lt) || lt < 0) problems.push("第 " + (i + 1) + " 行低库存值无效 Row " + (i + 1) + ": low-stock value invalid");
+    }
+  });
+  return problems;
+}
+/* content fingerprint used to spot a re-import of the same exported file */
+function orderSignature(o){
+  var rows = (o.rows || []).map(function(r){
+    return [r.id, r.cat, r.sub || "", r.name || "", r.color || "", r.size || "", r.spec || "",
+      r.composition || "", r.gsm || "", r.width || "", r.value || "", r.unit || ""].join("|");
+  }).sort().join(";");
+  return [o.transport || "", o.shipDate || "", o.eta || "", o.container || "", rows].join("#");
+}
 </script>
 
 <script>
@@ -455,12 +476,17 @@ function renderHome(){
   }
   list.innerHTML = orders.map(function(o){
     var n = o.rows.length;
-    var meta = "发货 Ship: " + fmtDate(o.shipDate) + "　·　预计到达 ETA: " + fmtDate(o.eta);
+    var pending = !!(state.dirty && state.dirty[o.id]);
+    var status = !n ? '<span class="tag">空单 Empty</span>'
+      : pending ? '<span class="tag air">待上传 Pending upload</span>'
+      : '<span class="tag sea">已同步 Synced</span>';
+    var meta = "单号 No.: " + esc((o.id || "").slice(0, 8).toUpperCase()) +
+      "<br />发货 Ship: " + fmtDate(o.shipDate) + "　·　预计到达 ETA: " + fmtDate(o.eta);
     if(o.transport === "sea" && o.container) meta += "<br />柜号 Container: " + esc(o.container);
     meta += "<br />共 " + n + " 项 · " + n + " item" + (n === 1 ? "" : "s");
     return '<button class="order-card" data-open="' + o.id + '">' +
       '<span class="row1"><span class="date">' + fmtDate(o.shipDate) + '</span>' +
-      '<span class="tag ' + o.transport + '">' + (o.transport === "sea" ? "海运 Sea" : "空运 Air") + '</span></span>' +
+      '<span class="tag ' + o.transport + '">' + (o.transport === "sea" ? "海运 Sea" : "空运 Air") + '</span>' + status + '</span>' +
       '<span class="meta">' + meta + '</span></button>';
   }).join("");
   Array.prototype.forEach.call(list.querySelectorAll("[data-open]"), function(b){
@@ -509,7 +535,13 @@ Array.prototype.forEach.call($("seg-transport").querySelectorAll("button"), func
   });
 });
 $("f-shipdate").addEventListener("change", function(){ if(current){ current.shipDate = this.value; save(); } });
-$("f-eta").addEventListener("change", function(){ if(current){ current.eta = this.value; save(); } });
+$("f-eta").addEventListener("change", function(){
+  if(current){
+    current.eta = this.value; save();
+    if(this.value && current.shipDate && this.value < current.shipDate)
+      toast("预计到达时间早于发货时间，请检查 · ETA is earlier than the ship date — please check", 4200);
+  }
+});
 $("f-container").addEventListener("input", function(){ if(current){ current.container = this.value; save(); } });
 
 function colorOptions(sel){
@@ -797,23 +829,24 @@ function purchaseColumns(catId){
   var unitCol = { h:"单位 Unit", w:10, get:function(r){ return r.unit || ""; } };
   var remarkCol = { h:"备注 Remark", w:20, get:function(r){ return r.remark || ""; } };
   var photoCol = { h:"照片 Photo", w:15, get:function(){ return ""; } };
+  var lowCol = { h:"低库存值 Low-stock alert", w:13, get:function(r){ return numOrEmpty(r.low_stock_threshold); } };
   var noCol = { h:"序号 No.", w:7, get:function(r, i){ return i + 1; } };
   if(catId === "fabric"){
     return [ noCol, typeCol, nameCol, colorCol,
       { h:"成分 Composition", w:18, get:function(r){ return r.composition || ""; } },
       { h:"克重 GSM", w:11, get:function(r){ return r.gsm || ""; } },
       { h:"门幅cm Width cm", w:12, get:function(r){ return r.width || ""; } },
-      qtyCol, unitCol, remarkCol, photoCol ];
+      qtyCol, unitCol, remarkCol, lowCol, photoCol ];
   }
   if(catId === "accessory"){
     return [ noCol, typeCol, nameCol, colorCol,
       { h:"规格 Specification", w:16, get:function(r){ return r.spec || ""; } },
-      qtyCol, unitCol, remarkCol, photoCol ];
+      qtyCol, unitCol, remarkCol, lowCol, photoCol ];
   }
   return [ noCol, typeCol, nameCol, colorCol,
     { h:"码数 Size", w:11, get:function(r){ return r.size || ""; } },
     { h:"数量 Quantity", w:14, get:function(r){ return numOrEmpty(r.value); } },
-    unitCol, remarkCol, photoCol ];
+    unitCol, remarkCol, lowCol, photoCol ];
 }
 
 function buildPurchaseXlsxBlob(order){
@@ -832,6 +865,7 @@ function buildPurchaseXlsxBlob(order){
     cols.forEach(function(c, i){ colsXml += '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + c.w + '" customWidth="1"/>'; });
     colsXml += "</cols>";
     var infoLines = [
+      "单号 Order No.: " + (order.id || "").slice(0, 8).toUpperCase(),
       "发货时间 Ship Date: " + (order.shipDate || "—"),
       "预计到达时间 Est. Arrival: " + (order.eta || "—"),
       "运输方式 Transport: " + (order.transport === "sea" ? "海运 Sea Freight" : "空运 Air Freight")
@@ -974,17 +1008,31 @@ var expShareFile = null;
 $("btn-export").addEventListener("click", function(){
   if(!current) return;
   if(!current.rows.length){ toast("还没有填写任何货物，先添加一行 · Add at least one row first"); return; }
+  var probs = validateOrder(current);
+  if(probs.length){
+    askConfirm("导出前检查一下 · Check before export",
+      "这张单有以下问题：" + probs.join("；") + "。可以先改好再导出，也可以照样导出。· The order has the issues listed — fix them first, or export anyway.",
+      function(){ runExport(); });
+    return;
+  }
+  runExport();
+});
+function runExport(){
+  if(!current) return;
   var blob;
   try{ blob = buildPurchaseXlsxBlob(current); }
   catch(e){ toast("导出失败，请重试 · Export failed, please retry"); return; }
-  var fname = "ZPTB采购单_Purchase_" + (current.shipDate || todayStr()) + ".xlsx";
+  var nowT = new Date();
+  function p2(n){ return (n < 10 ? "0" : "") + n; }
+  var fname = "ZPTB采购单_Purchase_" + (current.shipDate || todayStr()) + "_" + (current.transport || "sea") +
+    "_" + (current.id || "").slice(0, 8) + "_" + p2(nowT.getHours()) + p2(nowT.getMinutes()) + p2(nowT.getSeconds()) + ".xlsx";
   var url = URL.createObjectURL(blob);
   try{
     var a = document.createElement("a");
     a.href = url; a.download = fname;
     document.body.appendChild(a); a.click(); a.remove();
   }catch(e){}
-  setTimeout(function(){ URL.revokeObjectURL(url); }, 300000);
+  setTimeout(function(){ URL.revokeObjectURL(url); }, 1800000);
   var dl = $("exp-dl");
   dl.href = url; dl.download = fname;
   expShareFile = null;
@@ -997,7 +1045,7 @@ $("btn-export").addEventListener("click", function(){
   $("exp-share").style.display = expShareFile ? "" : "none";
   $("export-mask").classList.add("open");
   toast("已导出 Excel · Excel exported");
-});
+}
 $("exp-close").addEventListener("click", function(){ $("export-mask").classList.remove("open"); });
 $("exp-share").addEventListener("click", function(){
   if(expShareFile && navigator.share) navigator.share({ files: [expShareFile] }).catch(function(){});
@@ -1161,6 +1209,7 @@ function orderFromParsed(parsed){
   order.rows = parsed.recs.map(function(rec){
     var catId = catFromRec(rec);
     var row = newRow(catId);
+    if(rec.code) row.id = String(rec.code); /* keep the original row id so a re-import can be recognised as a duplicate */
     row.sub = rec.subZh || "";
     row.name = rec.name || "";
     row.color = rec.color || "";
@@ -1185,13 +1234,16 @@ function orderFromParsed(parsed){
   return order;
 }
 function importPurchaseFiles(files){
-  var ok = 0, fail = 0;
+  var ok = 0, fail = 0, dup = 0;
   var chain = Promise.resolve();
   Array.prototype.forEach.call(files, function(file){
     chain = chain.then(function(){
       return file.arrayBuffer().then(parsePurchaseXlsx).then(function(parsed){
         if(!parsed){ fail++; return; }
         var order = orderFromParsed(parsed);
+        var sig = orderSignature(order);
+        var isDup = state.orders.some(function(o){ return orderSignature(o) === sig; });
+        if(isDup){ dup++; return; }
         order.createdAt = Date.now() + ok;
         state.orders.push(order);
         if(!state.dirty) state.dirty = {};
@@ -1202,10 +1254,13 @@ function importPurchaseFiles(files){
   });
   return chain.then(function(){
     if(ok){ save(); renderHome(); }
-    if(ok && !fail) toast("已导入 " + ok + " 张采购单 · Imported " + ok + " purchase order" + (ok === 1 ? "" : "s"));
-    else if(ok && fail) toast("已导入 " + ok + " 张采购单；" + fail + " 个文件不是采购单格式，已跳过 · Imported " + ok + ", skipped " + fail + " non-purchase file" + (fail === 1 ? "" : "s"));
+    var parts = [];
+    if(ok) parts.push("已导入 " + ok + " 张采购单 · Imported " + ok);
+    if(dup) parts.push(dup + " 张是已经导入过的重复单，已跳过 · " + dup + " duplicate(s) skipped");
+    if(fail) parts.push(fail + " 个文件不是采购单格式，已跳过 · " + fail + " file(s) skipped");
+    if(parts.length) toast(parts.join("；"), 4600);
     else toast("没有可导入的采购单，请选本网站导出的采购单表格 · No importable purchase order — choose a file exported from this site");
-    return { ok: ok, fail: fail };
+    return { ok: ok, fail: fail, dup: dup };
   });
 }
 $("btn-import").addEventListener("click", function(){
@@ -1232,6 +1287,21 @@ var cloudUsers = [];       /* account list from GET /api/users, for the visibili
 var syncBusy = false;
 
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY); }catch(e){ return null; } }
+/* First cloud login only, and only after the login has been verified: clear
+   pre-cloud on-device data so the site starts fresh from the server. Runs at
+   most once (flag in localStorage); a failed login never reaches this. */
+function wipeLocalForCloudOnce(){
+  try{
+    if(localStorage.getItem("zptb_purchase_cloud_v1")) return;
+    localStorage.removeItem(LS_KEY);
+    localStorage.removeItem(LAST_SYNC_KEY);
+    localStorage.setItem("zptb_purchase_cloud_v1", "1");
+    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
+    current = null;
+    renderHome();
+    show("home");
+  }catch(e){}
+}
 function goLogin(){
   try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
   window.location.replace(HUB_URL + "?next=" + encodeURIComponent(window.location.href));
@@ -1323,6 +1393,10 @@ function renderVisPanel(){
 Array.prototype.forEach.call($("seg-vis").querySelectorAll("button"), function(b){
   b.addEventListener("click", function(){
     if(!current) return;
+    if(b.getAttribute("data-v") === "some" && !cloudUsers.length){
+      toast("账号列表还没加载出来，暂时只能设为所有人可见；等列表加载出来再选指定人员 · Account list hasn't loaded yet — “Everyone” only for now", 4600);
+      return;
+    }
     current.visible_to = b.getAttribute("data-v") === "some" ? (Array.isArray(current.visible_to) ? current.visible_to : []) : null;
     save();
     renderVisPanel();
@@ -1388,18 +1462,31 @@ function uploadPhoto(dataUrl){
     });
   });
 }
-/* prepare a copy of the order for pushing: local data-URL photos become server keys */
+/* prepare a copy of the order for pushing: local data-URL photos become server keys.
+   A photo that fails to upload no longer blocks the whole order: the order is
+   pushed without that photo, copy.__photoFailed counts the failures, and the
+   caller keeps the order marked dirty so the next sync retries the photos. */
 function prepareOrderForPush(order){
   var copy = JSON.parse(JSON.stringify(order));
   var jobs = [];
+  var failed = 0;
   copy.rows.forEach(function(row){
     (row.photos || []).forEach(function(p, i){
       if(typeof p === "string" && p.indexOf("data:") === 0){
-        jobs.push(uploadPhoto(p).then(function(key){ row.photos[i] = key; }));
+        jobs.push(uploadPhoto(p).then(
+          function(key){ row.photos[i] = key; },
+          function(){ failed++; row.photos[i] = null; }
+        ));
       }
     });
   });
-  return Promise.all(jobs).then(function(){ return copy; });
+  return Promise.all(jobs).then(function(){
+    copy.rows.forEach(function(row){
+      row.photos = (row.photos || []).filter(function(p){ return typeof p === "string" && !!p; });
+    });
+    copy.__photoFailed = failed;
+    return copy;
+  });
 }
 function fetchPhotoAsDataUrl(key){
   return apiFetch("/api/photos/" + encodeURIComponent(key) + "?site=procurement")
@@ -1431,9 +1518,12 @@ function hydrateOrderPhotos(order){
 }
 
 /* ---------- sync dialog: choose visibility per pending order, then upload ---------- */
+function uploadableOrders(){
+  return pendingOrders().filter(function(o){ return o.rows.length && !validateOrder(o).length; });
+}
 $("btn-sync").addEventListener("click", function(){
   if(syncBusy) return;
-  var pending = pendingOrders();
+  var pending = uploadableOrders();
   if(!pending.length){ doSync(); return; }
   var host = $("sync-list");
   host.innerHTML = pending.map(function(o, idx){
@@ -1462,7 +1552,8 @@ $("btn-sync").addEventListener("click", function(){
 });
 $("sync-cancel").addEventListener("click", function(){ $("sync-mask").classList.remove("open"); });
 $("sync-go").addEventListener("click", function(){
-  var pending = pendingOrders();
+  var pending = uploadableOrders();
+  var blocked = false;
   pending.forEach(function(o, idx){
     var rowEl = $("sync-list").querySelector('[data-sync-order="' + o.id + '"]');
     if(!rowEl) return;
@@ -1472,11 +1563,16 @@ $("sync-go").addEventListener("click", function(){
       Array.prototype.forEach.call(rowEl.querySelectorAll('input[name="sync-user-' + idx + '"]:checked'), function(c){
         var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
       });
+      if(!ids.length) blocked = true; /* “specific people” with nobody picked = nobody can see it */
       o.visible_to = ids;
     } else {
       o.visible_to = null;
     }
   });
+  if(blocked){
+    toast("有单子选了「指定人员」但一个人都没勾，这样上传后没人能看到这张单。请勾选人员，或改成所有人可见 · An order is set to specific people with nobody selected — pick people, or switch it to Everyone", 5600);
+    return;
+  }
   save();
   $("sync-mask").classList.remove("open");
   doSync();
@@ -1491,13 +1587,16 @@ function doSync(){
   btn.disabled = true;
   result.classList.remove("err");
   result.textContent = "同步中… Syncing…";
-  var pending = pendingOrders();
-  var uploaded = 0, downloaded = 0, photoFailed = 0;
+  var allPending = pendingOrders();
+  var emptyOrders = allPending.filter(function(o){ return !o.rows.length; });
+  var invalidOrders = allPending.filter(function(o){ return o.rows.length && validateOrder(o).length; });
+  var pending = allPending.filter(function(o){ return o.rows.length && !validateOrder(o).length; });
+  var uploaded = 0, downloaded = 0, photoPending = 0, prepFailed = 0, currentDeleted = false;
 
   var prepJobs = pending.map(function(o){
     return prepareOrderForPush(o).then(
-      function(copy){ return { order: o, copy: copy }; },
-      function(){ photoFailed++; return null; }
+      function(copy){ return { order: o, copy: copy, photoFailed: copy.__photoFailed || 0 }; },
+      function(){ prepFailed++; return null; }
     );
   });
 
@@ -1505,7 +1604,9 @@ function doSync(){
     var ready = prepared.filter(function(x){ return !!x; });
     if(!ready.length) return null;
     var changes = ready.map(function(x){
-      return { table: "purchase_orders", id: x.order.id, data: x.copy, deleted: 0 };
+      var data = x.copy;
+      delete data.__photoFailed;
+      return { table: "purchase_orders", id: x.order.id, data: data, deleted: 0 };
     });
     return apiJson("/api/sync/push", {
       method: "POST",
@@ -1514,7 +1615,8 @@ function doSync(){
     }).then(function(){
       uploaded = ready.length;
       ready.forEach(function(x){
-        delete state.dirty[x.order.id];
+        if(x.photoFailed){ photoPending++; state.dirty[x.order.id] = true; /* keep dirty: photos retry next sync */ }
+        else delete state.dirty[x.order.id];
         if(!state.serverKnown) state.serverKnown = {};
         state.serverKnown[x.order.id] = true; /* the server now has this order */
       });
@@ -1535,7 +1637,7 @@ function doSync(){
         state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
         if(state.dirty) delete state.dirty[ch.id];
         if(state.serverKnown) delete state.serverKnown[ch.id];
-        if(current && current.id === ch.id) current = null;
+        if(current && current.id === ch.id){ current = null; currentDeleted = true; }
         downloaded++;
         return;
       }
@@ -1566,9 +1668,16 @@ function doSync(){
     renderHome();
     if(!$("view-order").hidden && current) renderVisPanel();
     var msg = "上传 " + uploaded + " 条，下载 " + downloaded + " 条 · Uploaded " + uploaded + ", downloaded " + downloaded;
-    if(photoFailed) msg += "；" + photoFailed + " 张单的照片没传上去，下次同步再传 · " + photoFailed + " order(s) kept for photo retry";
+    if(photoPending) msg += "；" + photoPending + " 张单已上传，但有照片没传上去，下次同步会自动补传 · " + photoPending + " order(s) uploaded, but some photos are still pending and will be sent on the next sync";
+    if(prepFailed) msg += "；" + prepFailed + " 张单准备失败，没有上传，下次同步再试 · " + prepFailed + " order(s) could not be prepared and were not uploaded — will retry next sync";
+    if(emptyOrders.length) msg += "；" + emptyOrders.length + " 张空单（还没填货物）没有上传 · " + emptyOrders.length + " empty order(s) not uploaded";
+    if(invalidOrders.length) msg += "；" + invalidOrders.length + " 张单有填写问题（数量为空/0/负数，或预计到达早于发货）没有上传，改好后再同步 · " + invalidOrders.length + " order(s) have invalid quantities or dates and were not uploaded — fix them and sync again";
     result.textContent = msg;
-    toast(msg);
+    toast(msg, 6500);
+    if(currentDeleted){
+      backToList();
+      toast("你正在看的采购单已在服务器上被删除，已返回列表 · The order you were viewing was deleted on the server — back to the list", 5200);
+    }
   }).catch(function(err){
     window.__zptbApplying = false;
     syncBusy = false;
@@ -1645,6 +1754,7 @@ $("delreq-cancel").addEventListener("click", function(){ $("delreq-mask").classL
 /* ---------- startup: exchange the hub login code, then load user + accounts ---------- */
 function initCloud(){
   apiJson("/api/auth/me").then(function(me){
+    wipeLocalForCloudOnce(); /* login verified — now it is safe to clear pre-cloud local data */
     cloudUser = (me && (me.user || me)) || null;
     var perms = (cloudUser && cloudUser.permissions) || (me && me.permissions) || null;
     if(perms) cloudPerms = perms.procurement || perms.purchasing || perms;
@@ -1678,6 +1788,7 @@ function initCloud(){
           url.searchParams.delete("code");
           window.history.replaceState(null, "", url.toString());
         }catch(e){}
+        wipeLocalForCloudOnce(); /* exchange succeeded — the login is real, safe to clear pre-cloud data */
         initCloud();
       });
     }).catch(function(){ goLogin(); });
