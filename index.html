@@ -412,7 +412,7 @@ function subsFor(catId){
 function newRow(catId){
   return { id: uid(), cat: catId, sub: "", name: "", color: "", size: "", spec: "",
     composition: "", gsm: "", width: "", measure: "qty", value: "", unit: catId === "fabric" ? "卷" : "件",
-    remark: "", photos: [] };
+    low_stock_threshold: "", remark: "", photos: [] };
 }
 function newOrder(){
   return { id: uuid(), transport: "sea", shipDate: todayStr(), eta: "", container: "",
@@ -578,6 +578,7 @@ function rowHtml(row, idx){
     '<span class="subname">' + esc(row.sub || getCat(row.cat).zh) + (row.name ? " · " + esc(row.name) : "") + '</span>' +
     '<button type="button" class="icon-btn" data-del-row>删除 Delete</button></div>' +
     '<div class="grid">' + common1 + mid +
+    field("低库存值", "Low-stock alert", inp(row, "low_stock_threshold", "留空 = 管理员默认值 Empty = default", "number")) +
     field("备注", "Remark", inp(row, "remark", "选填 Optional")) + "</div>" +
     '<div class="photos">' + photos +
     '<button type="button" class="photo-add" data-add-photo><span class="plus">＋</span>拍照/照片<span class="en">Photo</span></button></div>' +
@@ -898,6 +899,7 @@ function buildPurchaseXlsxBlob(order){
       spec: r.spec || "", composition: r.composition || "", gsm: r.gsm || "",
       shrinkage: "", count: "", density: "", warp: "", weft: "", width: r.width || "",
       ownership: "own", measure: r.measure || "qty", value: numOrEmpty(r.value), unit: r.unit || "",
+      low_stock_threshold: numOrEmpty(r.low_stock_threshold),
       remark: r.remark || "", confirmed: false };
     dataRows.push(["ITEM", r.id].concat(chunkStr(JSON.stringify(rec), 15000)));
     (r.photos || []).forEach(function(p, pi){ dataRows.push(["PHOTO", r.id, pi].concat(chunkStr(p, 15000))); });
@@ -1166,6 +1168,7 @@ function orderFromParsed(parsed){
     if(catId === "accessory") row.spec = rec.spec || rec.size || "";
     if(catId === "fabric"){ row.composition = rec.composition || ""; row.gsm = rec.gsm == null ? "" : String(rec.gsm); row.width = rec.width == null ? "" : String(rec.width); }
     row.measure = rec.measure === "weight" ? "weight" : "qty";
+    row.low_stock_threshold = (rec.low_stock_threshold === "" || rec.low_stock_threshold == null) ? "" : String(rec.low_stock_threshold);
     row.value = (rec.value === "" || rec.value == null) ? "" : String(rec.value);
     row.unit = rec.unit || row.unit;
     row.remark = rec.remark || "";
