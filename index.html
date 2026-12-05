@@ -268,7 +268,13 @@
       .sync-btn.ready .en{ color:#5c4700; }
       .sync-btn:disabled{ cursor:not-allowed; }
       @media (prefers-color-scheme: dark){ .sync-btn{ background:#2a3c52; border-color:#2a3c52; } .sync-btn.ready{ background:var(--yellow); border-color:var(--yellow); } }
+      /* refresh + upload sit side by side in one row, half width each */
+      .sync-btn-row{ display:flex; gap:8px; align-items:stretch; }
+      .sync-btn-row .sync-btn{ flex:1 1 0; width:auto; min-width:0; margin-top:0;
+        white-space:nowrap; overflow:hidden; font-size:14.5px; padding:10px 6px; }
+      .sync-btn-row .sync-btn .cnt{ font-weight:800; }
       .sync-btn.ghost{ margin-top:12px; background:var(--surface); border:1px solid var(--line); color:var(--ink); font-weight:600; }
+      .sync-btn-row .sync-btn.ghost{ margin-top:0; }
       .sync-btn.ghost:hover{ background:var(--surface2); }
       .sync-btn.ghost .en{ color:var(--ink2); }
       .sync-btn.ghost:disabled{ background:var(--surface); border-color:var(--line); color:var(--ink2); opacity:.6; }
@@ -373,8 +379,10 @@
             「刷新」只下载别人的新单和服务器上的删除，不上传本机数据；打开页面时也会自动刷新一次。<br />
             <span class="en">Pending uploads &amp; last sync time. Refresh only downloads other people's orders and server deletions — it never uploads. The page also refreshes once when opened.</span>
           </div>
-          <button class="sync-btn" id="btn-sync">一键上传服务器<span class="en">Upload to Server</span></button>
-          <button class="sync-btn ghost" id="btn-refresh">刷新 · 拉取最新<span class="en">Refresh — Pull Latest</span></button>
+          <div class="sync-btn-row">
+            <button class="sync-btn" id="btn-refresh">↻ 刷新拉取</button>
+            <button class="sync-btn" id="btn-sync">⬆ 一键上传服务器<span class="cnt" id="sync-count"></span></button>
+          </div>
           <div class="sync-result" id="sync-result"></div>
         </div>
         <div class="empty" id="perm-note" hidden>你没有查看采购单的权限。<br /><span class="en">You don't have permission to view purchase orders.</span></div>
@@ -736,7 +744,11 @@ function serverFingerprint(o){
       s(r.composition), s(r.gsm), s(r.width), s(r.measure), s(r.value), s(r.unit),
       s(r.low_stock_threshold), s(r.remark), (r.photos || []).length].join("|");
   }).join(";");
-  var vis = Array.isArray(o.visible_to) ? o.visible_to.map(s).slice().sort().join(",") : "";
+  /* “everyone” is null on this device but ["*"] on the server — both must
+     fingerprint identically, or every pulled copy looks like a conflict */
+  var vis = (!Array.isArray(o.visible_to) || o.visible_to.indexOf("*") >= 0)
+    ? "*"
+    : o.visible_to.map(s).slice().sort().join(",");
   return [s(o.transport), s(o.shipDate), s(o.eta), s(o.container), vis, rows].join("#");
 }
 </script>
@@ -1637,10 +1649,26 @@ function apiJson(path, opts){
     return res.text().then(function(txt){
       var j = null;
       try{ j = txt ? JSON.parse(txt) : null; }catch(e){}
-      if(!res.ok) throw new Error((j && (j.error || j.message)) || ("HTTP " + res.status));
+      if(!res.ok){
+        /* the API puts the human-readable reason in `detail` (e.g. which
+           permission a push was missing) and the machine code in `error`;
+           keep both on the thrown error so callers can show the real
+           reason instead of a generic “check your network” */
+        var err = new Error((j && (j.detail || j.message || j.error)) || ("HTTP " + res.status));
+        err.status = res.status;
+        err.code = (j && j.error) || "";
+        err.detail = (j && j.detail) || "";
+        throw err;
+      }
       return j;
     });
   });
+}
+/* short bilingual reason for a failed server call: the server's own words
+   when it answered, a network hint only when it never did */
+function errReason(err){
+  if(err && err.status) return err.detail || err.message || ("HTTP " + err.status);
+  return "";
 }
 
 /* ---------- permissions ---------- */
@@ -1669,11 +1697,18 @@ function applyPermissions(){
   if(!perm("export")){ $("btn-export").hidden = true; }
 }
 function setEditorEnabled(){
-  var editable = perm("edit");
+  /* the server gates pushes per row: new orders need procurement.create,
+     existing ones procurement.edit — so either permission must be able
+     to type here; a create-only clerk was previously locked out of the
+     very form they need to create an order */
+  var editable = perm("edit") || perm("create");
   var host = $("view-order");
   Array.prototype.forEach.call(host.querySelectorAll("input, select, textarea"), function(el){ el.disabled = !editable; });
   Array.prototype.forEach.call(host.querySelectorAll(".seg button, .add-row-btn, .photo-add, .icon-btn, [data-del-photo]"), function(el){ el.disabled = !editable; });
-  $("btn-delete-order").disabled = false;
+  /* delete requests need procurement.edit on the server; local-only
+     drafts exist only where create was used — gate the button on either
+     instead of always leaving it tappable into a 403 */
+  $("btn-delete-order").disabled = !(perm("edit") || perm("create"));
   $("btn-export").disabled = false;
   $("btn-back").disabled = false;
   $("btn-back-bottom").disabled = false;
@@ -1706,7 +1741,7 @@ function renderVisPanel(){
     cb.addEventListener("change", function(){
       var ids = [];
       Array.prototype.forEach.call(box.querySelectorAll("input[type=checkbox]:checked"), function(c){
-        var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
+        ids.push(c.value); /* user ids stay strings — the API rejects non-string ids in visible_to */
       });
       current.visible_to = ids;
       save();
@@ -1734,7 +1769,9 @@ function pendingOrders(){
 }
 function fmtSyncTime(iso){
   if(!iso) return "从未 Never";
-  var d = new Date(iso);
+  /* the API's server_time is a millisecond number (stored here as a digit
+     string) — new Date("1764…") parses that as an invalid date string */
+  var d = /^\d+$/.test(String(iso).trim()) ? new Date(Number(iso)) : new Date(iso);
   if(isNaN(d.getTime())) return "从未 Never";
   function p(n){ return (n < 10 ? "0" : "") + n; }
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
@@ -1742,11 +1779,15 @@ function fmtSyncTime(iso){
 function updateSyncBar(){
   var n = pendingOrders().length;
   $("sync-pending").textContent = n;
+  var sc = $("sync-count");
+  if(sc) sc.textContent = n ? "（" + n + "）" : "";
   /* Upload button state: yellow + tappable only when there is at least one
      order that can actually be uploaded (has rows and passes validation);
      otherwise grey and disabled — empty or invalid drafts don't count. */
   var syncBtn = $("btn-sync");
-  var canUpload = uploadableOrders().length > 0;
+  /* the server checks procurement.create (new orders) / procurement.edit
+     (existing ones) per pushed row — with neither, an upload can only fail */
+  var canUpload = uploadableOrders().length > 0 && (perm("create") || perm("edit"));
   syncBtn.classList.toggle("ready", canUpload && !syncBusy);
   syncBtn.disabled = syncBusy || !canUpload;
   /* the refresh (pull-only) button stays tappable whenever no sync is
@@ -1845,19 +1886,40 @@ function postNotificationsRead(payload){
     body: JSON.stringify(payload)
   }).catch(function(){});
 }
+/* The API's notification `link` is a site key, not a URL ('procurement',
+   'warehouse-check-domestic', 'admin-delete-requests', …). Jumping to it
+   raw lands on a 404 on this origin, so map it the same way the other
+   ZPTB sites do: approval / request items are handled in the Workbench,
+   site keys go to that site, and 'procurement' means stay here. */
+var NOTIF_SITE_URLS = {
+  warehouse: "https://zptb-warehouse.1316668677.workers.dev/",
+  suit: "https://zptb-suit.1316668677.workers.dev/",
+  bulk: "https://zptb-orders.1316668677.workers.dev/"
+};
+function notifTargetUrl(n){
+  var link = String((n && n.link) || "").trim();
+  if(!link) return "";
+  if(/^https?:\/\//i.test(link)) return link;
+  var key = link.replace(/^\//, "").split("/")[0].toLowerCase();
+  if(key.indexOf("admin") === 0 || /approv|request/.test(String((n && n.type) || ""))) return HUB_URL;
+  if(key.indexOf("warehouse") === 0) return NOTIF_SITE_URLS.warehouse;
+  if(key === "suit") return NOTIF_SITE_URLS.suit;
+  if(key === "bulk") return NOTIF_SITE_URLS.bulk;
+  if(key === "procurement") return ""; /* this site — nowhere to go */
+  return HUB_URL;
+}
 function openNotification(n){
   if(!n) return;
-  var link = n.link || "";
   if(!n.read_at){
     n.read_at = new Date().toISOString();
     setBellBadge(unreadNotifCount());
     renderNotifs();
     postNotificationsRead({ ids: [n.id] });
   }
-  if(link){
-    /* give the mark-read request a moment to leave before navigating —
-       approval-type links go to the Workbench, others to their own site */
-    setTimeout(function(){ window.location.href = link; }, 250);
+  var url = notifTargetUrl(n);
+  if(url){
+    /* give the mark-read request a moment to leave before navigating */
+    setTimeout(function(){ window.location.href = url; }, 250);
   }
 }
 function setNotifPanel(open){
@@ -1924,6 +1986,13 @@ function uploadPhoto(dataUrl){
    caller keeps the order marked dirty so the next sync retries the photos. */
 function prepareOrderForPush(order){
   var copy = JSON.parse(JSON.stringify(order));
+  /* visible_to MUST be an array of strings for the API: ["*"] means
+     everyone, a list of user-id strings means specific people. This site
+     keeps null for “everyone” locally; sending null (or numeric ids)
+     makes the server reject the whole push with 400 invalid_request. */
+  copy.visible_to = Array.isArray(copy.visible_to)
+    ? copy.visible_to.map(function(v){ return String(v); })
+    : ["*"];
   var jobs = [];
   var failed = 0;
   copy.rows.forEach(function(row){
@@ -1962,6 +2031,13 @@ function fetchPhotoAsDataUrl(key){
 /* pulled orders carry photo keys — fetch them back to data URLs so they display
    and export exactly like local photos; a failed fetch keeps the key to retry next sync */
 function hydrateOrderPhotos(order){
+  /* normalise the server's visible_to back to this site's shape:
+     ["*"] (everyone) becomes null; id lists become string arrays */
+  if(Array.isArray(order.visible_to)){
+    order.visible_to = order.visible_to.indexOf("*") >= 0
+      ? null
+      : order.visible_to.map(function(v){ return String(v); });
+  }
   var jobs = [];
   (order.rows || []).forEach(function(row){
     if(row.size) row.size = canonicalSize(row.size); /* server copies may carry the short “均码” spelling */
@@ -2026,7 +2102,7 @@ $("sync-go").addEventListener("click", function(){
     if(onBtn.getAttribute("data-v") === "some"){
       var ids = [];
       Array.prototype.forEach.call(rowEl.querySelectorAll('input[type="checkbox"]:checked'), function(c){
-        var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
+        ids.push(c.value); /* strings, as the API requires */
       });
       if(!ids.length) blocked = true; /* “specific people” with nobody picked = nobody can see it */
       o.visible_to = ids;
@@ -2175,12 +2251,20 @@ function applyPullResponse(pullRes, counts){
 /* pull once; if a clear was applied, pull once more with no cursor so
    the post-clear server state is fully restored */
 function pullAndApply(counts, acc){
+  var more = false;
   return pullSince(storedSince()).then(function(res){
+    more = !!(res && res.has_more);
     return applyPullResponse(res, counts);
   }).then(function(out){
     acc.purged += out.purged;
     acc.currentDeleted = acc.currentDeleted || out.currentDeleted;
     if(out.purged) return pullAndApply(counts, acc);
+    /* the API caps one pull at 1000 rows and answers has_more when the
+       rest is still on the server; the cursor has advanced to the last
+       delivered row, so pull again until the server says we're done
+       (capped, so a stuck cursor can never loop forever) */
+    acc._pages = (acc._pages || 0) + 1;
+    if(more && acc._pages < 20) return pullAndApply(counts, acc);
     return null;
   });
 }
@@ -2225,14 +2309,17 @@ function doPullOnly(opts){
       }
     }
     return true;
-  }).catch(function(){
+  }).catch(function(err){
     window.__zptbApplying = false;
     syncBusy = false;
     updateSyncBar();
     if(!opts.quiet){
+      var reason = errReason(err);
       result.classList.add("err");
-      result.textContent = "刷新失败，请检查网络后再试 · Refresh failed — check the connection and try again";
-      toast("刷新失败 · Refresh failed");
+      result.textContent = reason
+        ? "刷新失败，服务器说：" + reason + " · Refresh failed — server said: " + reason
+        : "刷新失败，请检查网络后再试 · Refresh failed — check the connection and try again";
+      toast(reason ? "刷新失败：" + reason : "刷新失败 · Refresh failed", 4200);
     }
     return false;
   });
@@ -2301,8 +2388,11 @@ function resolveConflictMine(id, btn){
       toast("已用你这台的版本上传，服务器上的版本被覆盖 · Your version was uploaded over the server version", 5200);
       renderConflictModal();
     });
-  }).catch(function(){
-    toast("上传失败，请检查网络后重试 · Upload failed — check the connection and retry");
+  }).catch(function(err){
+    var reason = errReason(err);
+    toast(reason
+      ? "上传失败，服务器说：" + reason + " · Upload failed — server said: " + reason
+      : "上传失败，请检查网络后重试 · Upload failed — check the connection and retry", 5200);
     renderConflictModal();
   });
 }
@@ -2363,11 +2453,21 @@ function doSync(){
         delete data.__photoFailed;
         return { table: "purchase_orders", id: x.order.id, data: data, deleted: 0 };
       });
-      return apiJson("/api/sync/push", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ changes: changes })
-      }).then(function(){
+      /* the API accepts at most 500 changes per push — send big backlogs
+         in sequential batches of 100 instead of one oversized request */
+      var pushChain = Promise.resolve();
+      for(var bi = 0; bi < changes.length; bi += 100){
+        (function(batch){
+          pushChain = pushChain.then(function(){
+            return apiJson("/api/sync/push", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ changes: batch })
+            });
+          });
+        })(changes.slice(bi, bi + 100));
+      }
+      return pushChain.then(function(){
         uploaded = ready.length;
         ready.forEach(function(x){
           if(x.photoFailed){ photoPending++; state.dirty[x.order.id] = true; /* keep dirty: photos retry next sync */ }
@@ -2408,8 +2508,11 @@ function doSync(){
     syncBusy = false;
     updateSyncBar();
     result.classList.add("err");
-    result.textContent = "同步失败，请检查网络后再点一次 · Sync failed — check the connection and tap again";
-    toast("同步失败 · Sync failed");
+    var reason = errReason(err);
+    result.textContent = reason
+      ? "同步失败，服务器说：" + reason + " · Sync failed — server said: " + reason
+      : "同步失败，请检查网络后再点一次 · Sync failed — check the connection and tap again";
+    toast(reason ? "同步失败：" + reason + " · Sync failed: " + reason : "同步失败 · Sync failed", 5200);
   });
 }
 
@@ -2466,7 +2569,8 @@ window.__zptbRequestDelete = function(order){
           toast("这张单在服务器上找不到，可能还没上传，或已经删掉了。请先点一键上传服务器同步一次再试 · This order wasn't found on the server — it may not have been uploaded yet, or was already deleted. Tap “Upload to Server” to sync first, then try again.", 7000);
           return;
         }
-        toast("提交失败，请重试 · Failed — please retry");
+        var detail = (j && j.detail) || "";
+        toast(detail ? "提交失败，服务器说：" + detail + " · Failed — server said: " + detail : "提交失败，请重试 · Failed — please retry", 5200);
       });
     }).catch(function(){
       $("delreq-ok").disabled = false;
