@@ -487,6 +487,20 @@ var CATS = [
 var COLORS = [["白色","White"],["黑色","Black"],["红色","Red"],["黄色","Yellow"],["蓝色","Blue"],["绿色","Green"],
   ["灰色","Grey"],["藏青色","Navy"],["粉色","Pink"],["橙色","Orange"],["紫色","Purple"],["棕色","Brown"]];
 var SIZES = ["XS","S","M","L","XL","2XL","3XL","4XL","5XL","6XL","均码 Free Size"];
+/* “均码” and “均码 Free Size” are the SAME size: the preset list uses the
+   long spelling while the shared Workbench config may carry the short one,
+   so a plain merge showed both in the dropdown. Every size value — from
+   the shared config, from an imported file, from the server, or already
+   saved on an existing order — is normalised through canonicalSize(), so
+   the two spellings collapse into the single entry “均码 Free Size”. */
+var FREE_SIZE = "均码 Free Size";
+function canonicalSize(name){
+  if(name == null) return "";
+  var t = String(name).trim().replace(/\s+/g, " ");
+  if(!t) return "";
+  if(t === "均码" || /^free\s*size$/i.test(t) || /^均码\s*free\s*size$/i.test(t)) return FREE_SIZE;
+  return t;
+}
 /* ---------- shared size / colour config (Workbench → 设置 Settings) ----------
    The Workbench settings page maintains one shared list of sizes and colours
    (GET /api/bulk/config, fields: sizes, colors). Whatever is added there —
@@ -498,8 +512,8 @@ var SIZES = ["XS","S","M","L","XL","2XL","3XL","4XL","5XL","6XL","均码 Free Si
 var BULK_CONFIG_KEY = "zptb_bulk_config";
 function sharedSizeName(s){
   if(s == null) return "";
-  if(typeof s === "string") return s.trim();
-  return String(s.name || s.label || s.value || s.zh || s.en || "").trim();
+  if(typeof s === "string") return canonicalSize(s);
+  return canonicalSize(String(s.name || s.label || s.value || s.zh || s.en || ""));
 }
 function sharedColorPair(c){
   if(c == null) return null;
@@ -513,11 +527,19 @@ function mergeBulkConfig(cfg){
   var data = cfg.config || cfg.data || cfg;
   if(!data) return;
   if(Array.isArray(data.sizes)){
+    /* first collapse any duplicate spellings already sitting in the list
+       (e.g. an older merge put “均码” next to the preset “均码 Free Size”) */
+    var seenSizes = {};
+    for(var si = SIZES.length - 1; si >= 0; si--){
+      var cs = canonicalSize(SIZES[si]);
+      if(seenSizes[cs]) SIZES.splice(si, 1);
+      else { seenSizes[cs] = true; SIZES[si] = cs; }
+    }
     data.sizes.forEach(function(s){
       var name = sharedSizeName(s);
       if(!name || SIZES.indexOf(name) >= 0) return;
       /* keep “均码 Free Size” last, like the preset order */
-      var freeIdx = SIZES.indexOf("均码 Free Size");
+      var freeIdx = SIZES.indexOf(FREE_SIZE);
       if(freeIdx >= 0) SIZES.splice(freeIdx, 0, name); else SIZES.push(name);
     });
   }
@@ -567,6 +589,13 @@ function loadState(){
   return { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {}, serverHash: {} };
 }
 var state = loadState();
+/* orders already saved on this device may carry the short “均码” spelling —
+   normalise in memory so they display as the single “均码 Free Size” entry
+   (the fingerprints below canonicalise too, so this alone never looks like
+   an edit and never triggers a false sync conflict) */
+(state.orders || []).forEach(function(o){
+  (o.rows || []).forEach(function(r){ if(r.size) r.size = canonicalSize(r.size); });
+});
 var saveWarned = false;
 var saveOk = true; /* false after a failed write until one succeeds again — sync checks this before claiming success */
 function save(){
@@ -647,7 +676,7 @@ function validateOrder(o){
 /* content fingerprint used to spot a re-import of the same exported file */
 function orderSignature(o){
   var rows = (o.rows || []).map(function(r){
-    return [r.id, r.cat, r.sub || "", r.name || "", r.color || "", r.size || "", r.spec || "",
+    return [r.id, r.cat, r.sub || "", r.name || "", r.color || "", canonicalSize(r.size || ""), r.spec || "",
       r.composition || "", r.gsm || "", r.width || "", r.value || "", r.unit || ""].join("|");
   }).sort().join(";");
   return [o.transport || "", o.shipDate || "", o.eta || "", o.container || "", rows].join("#");
@@ -662,7 +691,7 @@ function serverFingerprint(o){
   if(!o) return "";
   function s(v){ return v == null ? "" : String(v); }
   var rows = (o.rows || []).map(function(r){
-    return [s(r.id), s(r.cat), s(r.sub), s(r.name), s(r.color), s(r.size), s(r.spec),
+    return [s(r.id), s(r.cat), s(r.sub), s(r.name), s(r.color), s(canonicalSize(r.size)), s(r.spec),
       s(r.composition), s(r.gsm), s(r.width), s(r.measure), s(r.value), s(r.unit),
       s(r.low_stock_threshold), s(r.remark), (r.photos || []).length].join("|");
   }).join(";");
@@ -765,9 +794,19 @@ function colorOptions(sel){
   return h;
 }
 function sizeOptions(sel){
+  /* a saved value in either spelling (“均码” / “均码 Free Size”) selects the
+     one canonical entry; the list itself is de-duplicated by canonical
+     spelling so the free size can never appear twice */
+  var canonSel = sel ? canonicalSize(sel) : "";
   var h = '<option value="">— 码数 Size —</option>';
-  SIZES.forEach(function(s){ h += '<option value="' + esc(s) + '"' + (s === sel ? " selected" : "") + ">" + esc(s) + "</option>"; });
-  if(sel && SIZES.indexOf(sel) < 0) h += '<option value="' + esc(sel) + '" selected>' + esc(sel) + "</option>";
+  var seen = {};
+  SIZES.forEach(function(s){
+    var cs = canonicalSize(s);
+    if(seen[cs]) return;
+    seen[cs] = true;
+    h += '<option value="' + esc(cs) + '"' + (cs === canonSel ? " selected" : "") + ">" + esc(cs) + "</option>";
+  });
+  if(canonSel && !seen[canonSel]) h += '<option value="' + esc(canonSel) + '" selected>' + esc(canonSel) + "</option>";
   return h;
 }
 function subOptions(catId, sel){
@@ -1060,7 +1099,7 @@ function purchaseColumns(catId){
       qtyCol, unitCol, remarkCol, lowCol, photoCol ];
   }
   return [ noCol, typeCol, nameCol, colorCol,
-    { h:"码数 Size", w:11, get:function(r){ return r.size || ""; } },
+    { h:"码数 Size", w:11, get:function(r){ return canonicalSize(r.size || ""); } },
     { h:"数量 Quantity", w:14, get:function(r){ return numOrEmpty(r.value); } },
     unitCol, remarkCol, lowCol, photoCol ];
 }
@@ -1145,7 +1184,7 @@ function buildPurchaseXlsxBlob(order){
     var rec = { code: r.id, catZh: cd.zh, catEn: cd.en, catCode: cd.code, catKind: cd.kind,
       subZh: r.sub || "", subEn: subEn(r.cat, r.sub), subCode: subCode(r.cat, r.sub),
       name: r.name || "", color: r.color || "",
-      size: r.cat === "garment" ? (r.size || "") : (r.cat === "accessory" ? (r.spec || "") : ""),
+      size: r.cat === "garment" ? canonicalSize(r.size || "") : (r.cat === "accessory" ? (r.spec || "") : ""),
       spec: r.spec || "", composition: r.composition || "", gsm: r.gsm || "",
       shrinkage: "", count: "", density: "", warp: "", weft: "", width: r.width || "",
       ownership: "own", measure: r.measure || "qty", value: numOrEmpty(r.value), unit: r.unit || "",
@@ -1429,7 +1468,7 @@ function orderFromParsed(parsed){
     row.sub = rec.subZh || "";
     row.name = rec.name || "";
     row.color = rec.color || "";
-    if(catId === "garment") row.size = rec.size || "";
+    if(catId === "garment") row.size = canonicalSize(rec.size || "");
     if(catId === "accessory") row.spec = rec.spec || rec.size || "";
     if(catId === "fabric"){ row.composition = rec.composition || ""; row.gsm = rec.gsm == null ? "" : String(rec.gsm); row.width = rec.width == null ? "" : String(rec.width); }
     row.measure = rec.measure === "weight" ? "weight" : "qty";
@@ -1784,6 +1823,7 @@ function fetchPhotoAsDataUrl(key){
 function hydrateOrderPhotos(order){
   var jobs = [];
   (order.rows || []).forEach(function(row){
+    if(row.size) row.size = canonicalSize(row.size); /* server copies may carry the short “均码” spelling */
     (row.photos || []).forEach(function(p, i){
       if(typeof p === "string" && p && p.indexOf("data:") !== 0){
         jobs.push(fetchPhotoAsDataUrl(p).then(function(d){ row.photos[i] = d; }, function(){}));
