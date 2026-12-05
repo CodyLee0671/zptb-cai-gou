@@ -166,11 +166,13 @@
         box-shadow:var(--shadow); padding:24px 22px; margin-bottom:26px; }
       .sync-card .sync-meta{ font-size:13.5px; color:var(--ink2); line-height:1.85; margin-bottom:16px; }
       .sync-card .sync-meta b{ color:var(--ink); }
-      .sync-btn{ width:100%; background:var(--green); border:1px solid var(--green); color:#fff; font-weight:700;
+      .sync-btn{ width:100%; background:#939fb2; border:1px solid #939fb2; color:#fff; font-weight:700;
         font-size:17px; line-height:1.5; border-radius:10px; padding:17px 18px; cursor:pointer; font-family:inherit; min-height:3.9rem; }
-      .sync-btn:hover{ filter:brightness(1.07); }
-      .sync-btn:disabled{ opacity:.55; cursor:wait; }
-      .sync-btn .en{ display:block; font-size:13.5px; color:#dff2e6; margin-top:4px; }
+      .sync-btn.ready{ background:#f6b81e; border-color:#d99a06; color:#2e2100; }
+      .sync-btn.ready:hover{ filter:brightness(1.06); }
+      .sync-btn:disabled{ background:#939fb2; border-color:#939fb2; color:#fff; cursor:not-allowed; }
+      .sync-btn .en{ display:block; font-size:13.5px; color:#eef1f6; margin-top:4px; }
+      .sync-btn.ready .en{ color:#5c4700; }
       .sync-result{ margin-top:14px; font-size:14px; line-height:1.6; color:var(--green); font-weight:600; min-height:1.2em; }
       .sync-result.err{ color:var(--red); }
       .vis-users{ display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
@@ -1419,6 +1421,13 @@ function fmtSyncTime(iso){
 function updateSyncBar(){
   var n = pendingOrders().length;
   $("sync-pending").textContent = n;
+  /* Upload button state: yellow + tappable only when there is at least one
+     order that can actually be uploaded (has rows and passes validation);
+     otherwise grey and disabled — empty or invalid drafts don't count. */
+  var syncBtn = $("btn-sync");
+  var canUpload = uploadableOrders().length > 0;
+  syncBtn.classList.toggle("ready", canUpload && !syncBusy);
+  syncBtn.disabled = syncBusy || !canUpload;
   var last = null;
   try{ last = localStorage.getItem(LAST_SYNC_KEY); }catch(e){}
   $("sync-last").textContent = fmtSyncTime(last);
@@ -1584,7 +1593,7 @@ function doSync(){
   syncBusy = true;
   var btn = $("btn-sync");
   var result = $("sync-result");
-  btn.disabled = true;
+  updateSyncBar(); /* greys the button out while the sync runs */
   result.classList.remove("err");
   result.textContent = "同步中… Syncing…";
   var allPending = pendingOrders();
@@ -1664,7 +1673,7 @@ function doSync(){
     });
   }).then(function(){
     syncBusy = false;
-    btn.disabled = false;
+    updateSyncBar();
     renderHome();
     if(!$("view-order").hidden && current) renderVisPanel();
     var msg = "上传 " + uploaded + " 条，下载 " + downloaded + " 条 · Uploaded " + uploaded + ", downloaded " + downloaded;
@@ -1681,7 +1690,7 @@ function doSync(){
   }).catch(function(err){
     window.__zptbApplying = false;
     syncBusy = false;
-    btn.disabled = false;
+    updateSyncBar();
     result.classList.add("err");
     result.textContent = "同步失败，请检查网络后再点一次 · Sync failed — check the connection and tap again";
     toast("同步失败 · Sync failed");
