@@ -226,6 +226,13 @@
       .sync-btn.ghost:disabled{ background:var(--surface); border-color:var(--line); color:var(--ink2); opacity:.6; }
       .sync-result{ margin-top:14px; font-size:14px; line-height:1.6; color:var(--green); font-weight:600; min-height:1.2em; }
       .sync-result.err{ color:var(--red); }
+      /* ---------- auth gate & storage warning ---------- */
+      #auth-gate{ display:none; }
+      html.auth-pending #auth-gate{ display:block; }
+      html.auth-pending main{ visibility:hidden; }
+      .auth-gate-in{ max-width:1060px; margin:0 auto; padding:52px 20px; text-align:center; color:var(--ink2); font-size:15px; line-height:1.7; }
+      .save-warn{ background:var(--red-bg); color:var(--red); border-bottom:1px solid var(--red-line); }
+      .save-warn-in{ max-width:1060px; margin:0 auto; padding:12px 20px; font-size:13.5px; line-height:1.7; font-weight:600; }
       .vis-users{ display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
       .vis-users label{ display:inline-flex; align-items:center; gap:6px; border:1px solid var(--line);
         border-radius:999px; padding:7px 15px; font-size:14px; cursor:pointer; background:var(--surface2); min-height:2.6rem; }
@@ -255,6 +262,12 @@
         hasCode = new URLSearchParams(window.location.search).has("code");
         token = window.localStorage.getItem("zptb_token");
       }catch(e){}
+      if(token || hasCode){
+        /* Signed-in content stays hidden until the cloud script has verified
+           the login and loaded this account's permissions — a token sitting
+           in the browser is not proof of who is holding the phone. */
+        document.documentElement.classList.add("auth-pending");
+      }
       if(!token && !hasCode){
         window.location.replace(API_NEXT + "?next=" + encodeURIComponent(window.location.href));
       }
@@ -278,6 +291,14 @@
         <span>数据先存在本机；填完后点「一键上传服务器」，别人才能看到。<br />
         <span>Data is saved on this device first. After entering data, tap “Upload to Server” so others can see it.</span></span>
       </div>
+    </div>
+
+    <div id="auth-gate">
+      <div class="auth-gate-in" id="auth-gate-text">正在确认登录…<br /><span class="en">Checking sign-in…</span></div>
+    </div>
+    <div class="save-warn" id="save-warn" hidden>
+      <div class="save-warn-in">本机存储空间不足，刚才的修改没有存下来！请删掉一些照片，或者先点「一键上传服务器」把单传上去，再继续填写。<br />
+      <span>This device's storage is full — the latest changes were not saved. Remove some photos, or upload to the server first, then continue.</span></div>
     </div>
 
     <main>
@@ -461,10 +482,25 @@ function loadState(){
 }
 var state = loadState();
 var saveWarned = false;
+var saveOk = true; /* false after a failed write until one succeeds again — sync checks this before claiming success */
 function save(){
   if(current && !window.__zptbApplying){ if(!state.dirty) state.dirty = {}; state.dirty[current.id] = true; }
-  try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }
-  catch(e){ if(!saveWarned){ saveWarned = true; toast("照片太多存不下了，请删掉一些照片再试 · Storage full — remove some photos"); } }
+  try{
+    localStorage.setItem(LS_KEY, JSON.stringify(state));
+    saveOk = true;
+    saveWarned = false;
+    var w = $("save-warn"); if(w) w.hidden = true;
+    return true;
+  }catch(e){
+    /* Storage full (usually too many photos): the change exists only in
+       memory and is gone when the page closes. Say so loudly and keep
+       saying it — a one-time toast let people believe orders were saved
+       when they were not. */
+    saveOk = false;
+    var w2 = $("save-warn"); if(w2) w2.hidden = false;
+    if(!saveWarned){ saveWarned = true; toast("本机存储空间不足，修改没有存下来！请删掉一些照片，或先上传服务器 · Storage full — changes were NOT saved. Remove some photos or upload first", 6000); }
+    return false;
+  }
 }
 function getCat(id){ for(var i=0;i<CATS.length;i++) if(CATS[i].id===id) return CATS[i]; return CATS[0]; }
 function subsFor(catId){
@@ -504,7 +540,7 @@ $("modal-ok").addEventListener("click", function(){
   $("modal-mask").classList.remove("open");
   if(confirmCb){ var cb = confirmCb; confirmCb = null; cb(); }
 });
-function fmtDate(s){ return s ? s : "—"; }
+function fmtDate(s){ return s ? esc(s) : "—"; } /* only used inside innerHTML — ship dates can arrive from imported files / the server, so escape like everything else */
 /* validation shared by export and upload: bad quantities/dates must not leave the device */
 function validateOrder(o){
   var problems = [];
@@ -552,9 +588,9 @@ function renderHome(){
       "<br />发货 Ship: " + fmtDate(o.shipDate) + "　·　预计到达 ETA: " + fmtDate(o.eta);
     if(o.transport === "sea" && o.container) meta += "<br />柜号 Container: " + esc(o.container);
     meta += "<br />共 " + n + " 项 · " + n + " item" + (n === 1 ? "" : "s");
-    return '<button class="order-card" data-open="' + o.id + '">' +
+    return '<button class="order-card" data-open="' + esc(o.id) + '">' +
       '<span class="row1"><span class="date">' + fmtDate(o.shipDate) + '</span>' +
-      '<span class="tag ' + o.transport + '">' + (o.transport === "sea" ? "海运 Sea" : "空运 Air") + '</span>' + status + '</span>' +
+      '<span class="tag ' + (o.transport === "sea" ? "sea" : "air") + '">' + (o.transport === "sea" ? "海运 Sea" : "空运 Air") + '</span>' + status + '</span>' +
       '<span class="meta">' + meta + '</span></button>';
   }).join("");
   Array.prototype.forEach.call(list.querySelectorAll("[data-open]"), function(b){
@@ -673,7 +709,7 @@ function rowHtml(row, idx){
   var photos = row.photos.map(function(p, i){
     return '<span class="photo"><img src="' + esc(p) + '" alt="" /><button type="button" data-del-photo="' + i + '" aria-label="删除照片">×</button></span>';
   }).join("");
-  return '<div class="item" data-row="' + row.id + '">' +
+  return '<div class="item" data-row="' + esc(row.id) + '">' +
     '<div class="item-top"><span class="idx">' + (idx + 1) + '</span>' +
     '<span class="subname">' + esc(row.sub || getCat(row.cat).zh) + (row.name ? " · " + esc(row.name) : "") + '</span>' +
     '<button type="button" class="icon-btn" data-del-row>删除 Delete</button></div>' +
@@ -1354,6 +1390,21 @@ var cloudPerms = null;     /* procurement permissions object, if the API provide
 var cloudUsers = [];       /* account list from GET /api/users, for the visibility picker */
 var syncBusy = false;
 
+/* Last verified identity + permissions, cached on this device. A page
+   opened on a slow or dead connection can then still apply the right
+   permissions when the login check cannot complete; with no cache the
+   permissions stay unknown and perm() denies everything. */
+try{
+  var __authCache = JSON.parse(localStorage.getItem("zptb_purchase_auth_cache") || "null");
+  if(__authCache && getToken()){
+    if(__authCache.user) cloudUser = __authCache.user;
+    if(__authCache.perms) cloudPerms = __authCache.perms;
+  }
+}catch(e){}
+function openGate(){
+  document.documentElement.classList.remove("auth-pending");
+}
+
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY); }catch(e){ return null; } }
 /* First cloud login only, and only after the login has been verified: clear
    pre-cloud on-device data so the site starts fresh from the server. Runs at
@@ -1399,7 +1450,8 @@ function apiJson(path, opts){
 
 /* ---------- permissions ---------- */
 function perm(key){
-  if(!cloudPerms) return true;
+  if(cloudUser && cloudUser.role === "admin") return true;
+  if(!cloudPerms) return false; /* permissions not loaded yet and none cached: deny — never default to allowed */
   var v = cloudPerms[key];
   if(typeof v === "boolean") return v;
   /* The API sent an explicit permission set for procurement but left this
@@ -1749,6 +1801,7 @@ function applyPullResponse(pullRes, counts){
     if(!data || !data.id) return;
     if(!state.serverKnown) state.serverKnown = {};
     state.serverKnown[data.id] = true; /* this order came from the server */
+    if(current && data.id === current.id) return; /* never overwrite the order open in the editor: the editor works on the object in state.orders, and swapping it mid-edit silently drops whatever was just typed or photographed on the open copy */
     if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
     jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
       var found = false;
@@ -1762,8 +1815,10 @@ function applyPullResponse(pullRes, counts){
   });
   return Promise.all(jobs).then(function(){
     window.__zptbApplying = false;
-    try{ localStorage.setItem(LAST_SYNC_KEY, serverNow); }catch(e){}
-    save();
+    /* Advance the pull cursor only when the pulled state actually landed
+       on disk. If the write failed (storage full), a moved cursor would
+       skip these orders on the next pull and they would be gone for good. */
+    if(save()){ try{ localStorage.setItem(LAST_SYNC_KEY, serverNow); }catch(e){} }
     return out;
   });
 }
@@ -1826,6 +1881,7 @@ function doPullOnly(opts){
   });
 }
 function autoPull(){
+  if(!$("view-order").hidden) return; /* never pull while an order is open in the editor — e.g. coming back from the camera app must not swap the order being edited */
   var now = Date.now();
   if(now - lastAutoPullAt < 60000) return; /* at most once a minute */
   lastAutoPullAt = now;
@@ -1897,6 +1953,10 @@ function doSync(){
     if(prepFailed) msg += "；" + prepFailed + " 张单准备失败，没有上传，下次同步再试 · " + prepFailed + " order(s) could not be prepared and were not uploaded — will retry next sync";
     if(emptyOrders.length) msg += "；" + emptyOrders.length + " 张空单（还没填货物）没有上传 · " + emptyOrders.length + " empty order(s) not uploaded";
     if(invalidOrders.length) msg += "；" + invalidOrders.length + " 张单有填写问题（数量为空/0/负数，或预计到达早于发货）没有上传，改好后再同步 · " + invalidOrders.length + " order(s) have invalid quantities or dates and were not uploaded — fix them and sync again";
+    if(!saveOk){
+      result.classList.add("err");
+      msg += "；但本机存储空间不足，本机状态没能存下来，请删掉一些照片后再同步一次 · But this device's storage is full and the local state could not be saved — remove some photos and sync again";
+    }
     result.textContent = msg;
     toast(msg, 6500);
     if(acc.currentDeleted){
@@ -2008,14 +2068,21 @@ function checkAccountOwner(){
 
 /* ---------- startup: exchange the hub login code, then load user + accounts ---------- */
 function initCloud(){
-  apiJson("/api/auth/me").then(function(me){
+  var meOk = false;
+  var meReq = apiJson("/api/auth/me");
+  var meTimeout = new Promise(function(resolve, reject){ setTimeout(function(){ reject(new Error("me-timeout")); }, 30000); });
+  Promise.race([meReq, meTimeout]).then(function(me){
+    meOk = true;
     wipeLocalForCloudOnce(); /* login verified — now it is safe to clear pre-cloud local data */
     cloudUser = (me && (me.user || me)) || null;
     checkAccountOwner(); /* a different account on this device starts from its own data */
     var perms = (cloudUser && cloudUser.permissions) || (me && me.permissions) || null;
     if(perms) cloudPerms = perms.procurement || perms.purchasing || perms;
+    try{ localStorage.setItem("zptb_purchase_auth_cache", JSON.stringify({ user: cloudUser, perms: cloudPerms })); }catch(e){}
     applyPermissions();
     updateSyncBar();
+    renderHome();
+    openGate(); /* login verified and permissions applied — content may be shown now */
     if(current) setEditorEnabled();
     return apiJson("/api/users").catch(function(){ return null; });
   }).then(function(list){
@@ -2024,7 +2091,24 @@ function initCloud(){
     if(current) renderVisPanel();
     updateSyncBar();
     autoPull(); /* opening the page pulls other people's orders and any admin clear once */
-  }).catch(function(){ /* apiFetch already redirects to login on 401 */ });
+  }).catch(function(){
+    if(meOk) return; /* the login check itself succeeded; a later step failed */
+    /* apiFetch already redirects to login on 401. Reaching here means the
+       login could not be verified (offline / server unreachable / timed
+       out). Only a device with a previously verified login cached may
+       open, and then with that cached account's permissions — otherwise
+       the content stays hidden and the gate says why. */
+    if(getToken() && cloudUser){
+      applyPermissions();
+      updateSyncBar();
+      renderHome();
+      openGate();
+      toast("连不上服务器，先按上次登录的账号和权限打开；同步要等联网后再点 · Can't reach the server — opened with the last verified account; sync once you're back online", 7000);
+    } else {
+      var gt = $("auth-gate-text");
+      if(gt) gt.innerHTML = "确认登录失败，可能网络不通。请检查网络后刷新页面重试。<br /><span class=\"en\">Couldn't verify your sign-in — check the connection and reload.</span>";
+    }
+  });
 }
 (function boot(){
   var code = null;
