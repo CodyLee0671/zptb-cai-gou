@@ -406,6 +406,17 @@
         </div>
       </div>
     </div>
+    <div class="modal-mask" id="conflict-mask" style="z-index:58">
+      <div class="modal" style="max-width:520px">
+        <h3>同一张单被两个人改过 <span class="en">Edit Conflict</span></h3>
+        <p>下面这些采购单，你在这台设备上改过（还没上传），别人也在服务器上改过并上传了。直接上传会盖掉对方的版本，所以先停下来让你选：每张单选「用我这台的」会把你这台的版本上传、覆盖服务器上的；选「用服务器的」会放弃你这台上的修改、换成服务器上的版本。拿不准就先点「稍后再说」，打开单子核对后再同步一次处理。<br />
+          <span class="en">These orders were edited on this device and also changed on the server by someone else. Choose per order: “Use mine” uploads your version over the server's; “Use server” discards your edits and takes the server version.</span></p>
+        <div class="modal-scroll" id="conflict-list"></div>
+        <div class="row">
+          <button class="btn" id="conflict-close">稍后再说 Decide Later</button>
+        </div>
+      </div>
+    </div>
     <div class="modal-mask" id="delreq-mask" style="z-index:57">
       <div class="modal">
         <h3>申请删除 <span class="en">Request Delete</span></h3>
@@ -476,9 +487,9 @@ function todayStr(){ var d=new Date(); function p(n){ return (n<10?"0":"")+n; } 
 function loadState(){
   try{
     var raw = localStorage.getItem(LS_KEY);
-    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; if(!s.dirty) s.dirty = {}; if(!s.photoKeys) s.photoKeys = {}; if(!s.serverKnown) s.serverKnown = {}; return s; } }
+    if(raw){ var s = JSON.parse(raw); if(s && s.orders){ if(!s.customSubs) s.customSubs = {}; if(!s.dirty) s.dirty = {}; if(!s.photoKeys) s.photoKeys = {}; if(!s.serverKnown) s.serverKnown = {}; if(!s.serverHash) s.serverHash = {}; return s; } }
   }catch(e){}
-  return { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
+  return { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {}, serverHash: {} };
 }
 var state = loadState();
 var saveWarned = false;
@@ -565,6 +576,23 @@ function orderSignature(o){
       r.composition || "", r.gsm || "", r.width || "", r.value || "", r.unit || ""].join("|");
   }).sort().join(";");
   return [o.transport || "", o.shipDate || "", o.eta || "", o.container || "", rows].join("#");
+}
+/* fuller fingerprint of an order's content, used to tell whether the
+   server copy of an order still matches what this device last synced.
+   Photos are counted, not compared: on this device they are data URLs,
+   on the server they are storage keys, but the count is the same on
+   both sides for the same version of the order. Scalars are stringified
+   so a number coming back from the server matches the string held here. */
+function serverFingerprint(o){
+  if(!o) return "";
+  function s(v){ return v == null ? "" : String(v); }
+  var rows = (o.rows || []).map(function(r){
+    return [s(r.id), s(r.cat), s(r.sub), s(r.name), s(r.color), s(r.size), s(r.spec),
+      s(r.composition), s(r.gsm), s(r.width), s(r.measure), s(r.value), s(r.unit),
+      s(r.low_stock_threshold), s(r.remark), (r.photos || []).length].join("|");
+  }).join(";");
+  var vis = Array.isArray(o.visible_to) ? o.visible_to.map(s).slice().sort().join(",") : "";
+  return [s(o.transport), s(o.shipDate), s(o.eta), s(o.container), vis, rows].join("#");
 }
 </script>
 
@@ -1389,6 +1417,9 @@ var cloudUser = null;      /* current user from GET /api/auth/me */
 var cloudPerms = null;     /* procurement permissions object, if the API provides one */
 var cloudUsers = [];       /* account list from GET /api/users, for the visibility picker */
 var syncBusy = false;
+var syncConflicts = {};    /* order id -> server copy of an order that was also edited on this device */
+var syncDialogOrders = null; /* the exact pending list the sync dialog was built for */
+var conflictToastShown = false;
 
 /* Last verified identity + permissions, cached on this device. A page
    opened on a slow or dead connection can then still apply the right
@@ -1415,7 +1446,7 @@ function wipeLocalForCloudOnce(){
     localStorage.removeItem(LS_KEY);
     localStorage.removeItem(LAST_SYNC_KEY);
     localStorage.setItem("zptb_purchase_cloud_v1", "1");
-    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
+    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {}, serverHash: {} };
     current = null;
     renderHome();
     show("home");
@@ -1676,6 +1707,7 @@ $("btn-sync").addEventListener("click", function(){
       '<div class="vis-users" data-sync-users="' + idx + '"' + (specific ? "" : " hidden") + ">" +
       visUsersHtml(o.visible_to, "sync-user-" + idx) + "</div></div>";
   }).join("");
+  syncDialogOrders = pending; /* the upload reads THIS list back — never a recomputed one */
   pending.forEach(function(o, idx){
     var seg = host.querySelector('[data-sync-seg="' + idx + '"]');
     var usersBox = host.querySelector('[data-sync-users="' + idx + '"]');
@@ -1689,17 +1721,24 @@ $("btn-sync").addEventListener("click", function(){
   });
   $("sync-mask").classList.add("open");
 });
-$("sync-cancel").addEventListener("click", function(){ $("sync-mask").classList.remove("open"); });
+$("sync-cancel").addEventListener("click", function(){ syncDialogOrders = null; $("sync-mask").classList.remove("open"); });
 $("sync-go").addEventListener("click", function(){
-  var pending = uploadableOrders();
+  /* Read the choices back from the exact list the dialog was built for,
+     locating each order's controls inside its own row by order id. If a
+     row or its selected button can't be found, that order's visibility
+     is left exactly as it was — an earlier version fell back to
+     “Everyone” in that case, which could silently widen who can see a
+     restricted order. */
+  var pending = syncDialogOrders || uploadableOrders();
   var blocked = false;
-  pending.forEach(function(o, idx){
+  pending.forEach(function(o){
     var rowEl = $("sync-list").querySelector('[data-sync-order="' + o.id + '"]');
-    if(!rowEl) return;
-    var onBtn = rowEl.querySelector('[data-sync-seg="' + idx + '"] button.on');
-    if(onBtn && onBtn.getAttribute("data-v") === "some"){
+    if(!rowEl) return; /* dialog no longer shows this order: keep its current visibility */
+    var onBtn = rowEl.querySelector(".seg button.on");
+    if(!onBtn) return; /* no readable choice: keep its current visibility */
+    if(onBtn.getAttribute("data-v") === "some"){
       var ids = [];
-      Array.prototype.forEach.call(rowEl.querySelectorAll('input[name="sync-user-' + idx + '"]:checked'), function(c){
+      Array.prototype.forEach.call(rowEl.querySelectorAll('input[type="checkbox"]:checked'), function(c){
         var v = c.value; ids.push(/^\d+$/.test(v) ? Number(v) : v);
       });
       if(!ids.length) blocked = true; /* “specific people” with nobody picked = nobody can see it */
@@ -1712,6 +1751,7 @@ $("sync-go").addEventListener("click", function(){
     toast("有单子选了「指定人员」但一个人都没勾，这样上传后没人能看到这张单。请勾选人员，或改成所有人可见 · An order is set to specific people with nobody selected — pick people, or switch it to Everyone", 5600);
     return;
   }
+  syncDialogOrders = null;
   save();
   $("sync-mask").classList.remove("open");
   doSync();
@@ -1758,6 +1798,8 @@ function applyClearEpochs(epochs){
       dropped++;
       if(state.dirty) delete state.dirty[o.id];
       if(state.serverKnown) delete state.serverKnown[o.id];
+      if(state.serverHash) delete state.serverHash[o.id];
+      delete syncConflicts[o.id];
       if(current && current.id === o.id) current = null;
       return false;
     }
@@ -1792,6 +1834,8 @@ function applyPullResponse(pullRes, counts){
       state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
       if(state.dirty) delete state.dirty[ch.id];
       if(state.serverKnown) delete state.serverKnown[ch.id];
+      if(state.serverHash) delete state.serverHash[ch.id];
+      delete syncConflicts[ch.id];
       if(current && current.id === ch.id){ current = null; out.currentDeleted = true; }
       counts.downloaded++;
       return;
@@ -1801,8 +1845,27 @@ function applyPullResponse(pullRes, counts){
     if(!data || !data.id) return;
     if(!state.serverKnown) state.serverKnown = {};
     state.serverKnown[data.id] = true; /* this order came from the server */
-    if(current && data.id === current.id) return; /* never overwrite the order open in the editor: the editor works on the object in state.orders, and swapping it mid-edit silently drops whatever was just typed or photographed on the open copy */
-    if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
+    if(!state.serverHash) state.serverHash = {};
+    var fp = serverFingerprint(data);
+    if(current && data.id === current.id) return; /* never overwrite the order open in the editor: the editor works on the object in state.orders, and swapping it mid-edit silently drops whatever was just typed or photographed on the open copy. The fingerprint is deliberately NOT advanced here, so a conflict with this order is still detected once the editor is closed. */
+    if(state.dirty && state.dirty[data.id] && state.orders.some(function(o){ return o.id === data.id; })){
+      /* This device holds unsynced edits of the same order. If the server
+         copy still matches the fingerprint from the last sync, the local
+         edits simply win for now. If it has moved on, somebody else edited
+         and uploaded the same order in the meantime: park their version in
+         syncConflicts and let the user choose which one survives, instead
+         of the next upload silently overwriting theirs. The fingerprint
+         is only advanced on a baseline (first sight) or when the conflict
+         is resolved, so an unresolved conflict is re-detected on every
+         pull until it is dealt with. */
+      if(state.serverHash[data.id] && state.serverHash[data.id] !== fp){
+        jobs.push(hydrateOrderPhotos(data).then(function(hydrated){ syncConflicts[data.id] = hydrated; }));
+      } else {
+        state.serverHash[data.id] = fp; /* baseline: first server copy seen for a locally-edited order */
+      }
+      return; /* keep unsynced local edits */
+    }
+    state.serverHash[data.id] = fp;
     jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
       var found = false;
       state.orders = state.orders.map(function(o){
@@ -1867,6 +1930,13 @@ function doPullOnly(opts){
       result.textContent = msg;
       if(!opts.quiet) toast(msg, 4200);
     }
+    if(Object.keys(syncConflicts).length){
+      if(!opts.quiet) renderConflictModal();
+      else if(!conflictToastShown){
+        conflictToastShown = true;
+        toast("有采购单在服务器上被别人改过，和你这台上的修改冲突了；下次点「刷新」或同步时选保留哪一版 · An order was changed on the server and conflicts with your edits here — choose which version to keep on the next refresh or sync", 6500);
+      }
+    }
     return true;
   }).catch(function(){
     window.__zptbApplying = false;
@@ -1882,6 +1952,7 @@ function doPullOnly(opts){
 }
 function autoPull(){
   if(!$("view-order").hidden) return; /* never pull while an order is open in the editor — e.g. coming back from the camera app must not swap the order being edited */
+  if($("sync-mask").classList.contains("open") || $("conflict-mask").classList.contains("open")) return; /* never pull while a dialog is waiting for the user's choices — the pull could change the very orders the dialog is asking about */
   var now = Date.now();
   if(now - lastAutoPullAt < 60000) return; /* at most once a minute */
   lastAutoPullAt = now;
@@ -1891,6 +1962,83 @@ $("btn-refresh").addEventListener("click", function(){ doPullOnly({}); });
 document.addEventListener("visibilitychange", function(){
   if(!document.hidden && getToken()) autoPull();
 });
+
+/* ---------- edit conflicts: same order changed here and on the server ---------- */
+function conflictSummary(o){
+  if(!o) return "—";
+  return fmtDate(o.shipDate) + " · " + (o.transport === "sea" ? "海运 Sea" : "空运 Air") + " · " + (o.rows || []).length + " 项 items";
+}
+function renderConflictModal(){
+  var ids = Object.keys(syncConflicts);
+  var mask = $("conflict-mask");
+  if(!ids.length){ mask.classList.remove("open"); return; }
+  var host = $("conflict-list");
+  host.innerHTML = ids.map(function(id){
+    var local = getOrder(id), server = syncConflicts[id];
+    return '<div class="sync-order-row">' +
+      '<div class="t">' + conflictSummary(local || server) + '</div>' +
+      '<div style="font-size:13.5px;line-height:1.7;color:var(--ink2)">我这台设备上的版本：' + (local ? (local.rows || []).length : 0) + ' 项 · 服务器上的版本：' + (server ? (server.rows || []).length : 0) + ' 项<br /><span class="en">Your version on this device vs. the version on the server.</span></div>' +
+      '<div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">' +
+      '<button type="button" class="btn small primary" data-conf-mine="' + esc(id) + '" style="flex:1">用我这台的 Use mine</button>' +
+      '<button type="button" class="btn small" data-conf-server="' + esc(id) + '" style="flex:1">用服务器的 Use server</button>' +
+      '</div></div>';
+  }).join("");
+  Array.prototype.forEach.call(host.querySelectorAll("[data-conf-mine]"), function(b){
+    b.addEventListener("click", function(){ resolveConflictMine(b.getAttribute("data-conf-mine"), b); });
+  });
+  Array.prototype.forEach.call(host.querySelectorAll("[data-conf-server]"), function(b){
+    b.addEventListener("click", function(){ resolveConflictServer(b.getAttribute("data-conf-server")); });
+  });
+  mask.classList.add("open");
+}
+function resolveConflictMine(id, btn){
+  var local = getOrder(id);
+  if(!local){ delete syncConflicts[id]; renderConflictModal(); return; }
+  if(btn) btn.disabled = true;
+  prepareOrderForPush(local).then(function(copy){
+    var pf = copy.__photoFailed || 0;
+    delete copy.__photoFailed;
+    return apiJson("/api/sync/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ changes: [{ table: "purchase_orders", id: id, data: copy, deleted: 0 }] })
+    }).then(function(){
+      if(pf) state.dirty[id] = true; /* order uploaded, photos still pending: retry them next sync */
+      else if(state.dirty) delete state.dirty[id];
+      if(!state.serverKnown) state.serverKnown = {};
+      state.serverKnown[id] = true;
+      if(!state.serverHash) state.serverHash = {};
+      state.serverHash[id] = serverFingerprint(copy); /* the server now holds this version */
+      delete syncConflicts[id];
+      save(); updateSyncBar(); renderHome();
+      toast("已用你这台的版本上传，服务器上的版本被覆盖 · Your version was uploaded over the server version", 5200);
+      renderConflictModal();
+    });
+  }).catch(function(){
+    toast("上传失败，请检查网络后重试 · Upload failed — check the connection and retry");
+    renderConflictModal();
+  });
+}
+function resolveConflictServer(id){
+  var server = syncConflicts[id];
+  if(!server){ renderConflictModal(); return; }
+  var wasOpen = !!(current && current.id === id && !$("view-order").hidden);
+  window.__zptbApplying = true; /* keep save() from re-marking the order dirty while it is swapped */
+  state.orders = state.orders.map(function(o){ return o.id === id ? server : o; });
+  if(state.dirty) delete state.dirty[id];
+  if(!state.serverKnown) state.serverKnown = {};
+  state.serverKnown[id] = true;
+  if(!state.serverHash) state.serverHash = {};
+  state.serverHash[id] = serverFingerprint(server);
+  delete syncConflicts[id];
+  save();
+  window.__zptbApplying = false;
+  updateSyncBar(); renderHome();
+  if(wasOpen) openOrder(id);
+  toast("已换成服务器上的版本，你这台上的修改被替换 · Replaced with the server version — your edits on this device were discarded", 5200);
+  renderConflictModal();
+}
+$("conflict-close").addEventListener("click", function(){ $("conflict-mask").classList.remove("open"); });
 
 /* ---------- the sync itself: pull (applies clears), push, pull again ---------- */
 function doSync(){
@@ -1903,7 +2051,7 @@ function doSync(){
   var counts = { downloaded: 0 };
   var acc = { purged: 0, currentDeleted: false };
   var uploaded = 0, photoPending = 0, prepFailed = 0;
-  var emptyOrders = [], invalidOrders = [];
+  var emptyOrders = [], invalidOrders = [], conflictedOrders = [];
 
   /* Pull BEFORE pushing: the pull response carries the admin clear
      epochs, so orders from before a clear are dropped here instead of
@@ -1912,7 +2060,8 @@ function doSync(){
     var allPending = pendingOrders();
     emptyOrders = allPending.filter(function(o){ return !o.rows.length; });
     invalidOrders = allPending.filter(function(o){ return o.rows.length && validateOrder(o).length; });
-    var pending = allPending.filter(function(o){ return o.rows.length && !validateOrder(o).length; });
+    conflictedOrders = allPending.filter(function(o){ return !!syncConflicts[o.id]; });
+    var pending = allPending.filter(function(o){ return o.rows.length && !validateOrder(o).length && !syncConflicts[o.id]; });
     var prepJobs = pending.map(function(o){
       return prepareOrderForPush(o).then(
         function(copy){ return { order: o, copy: copy, photoFailed: copy.__photoFailed || 0 }; },
@@ -1938,6 +2087,8 @@ function doSync(){
           else delete state.dirty[x.order.id];
           if(!state.serverKnown) state.serverKnown = {};
           state.serverKnown[x.order.id] = true; /* the server now has this order */
+          if(!state.serverHash) state.serverHash = {};
+          state.serverHash[x.order.id] = serverFingerprint(x.copy); /* baseline for later conflict detection */
         });
       });
     });
@@ -1953,6 +2104,7 @@ function doSync(){
     if(prepFailed) msg += "；" + prepFailed + " 张单准备失败，没有上传，下次同步再试 · " + prepFailed + " order(s) could not be prepared and were not uploaded — will retry next sync";
     if(emptyOrders.length) msg += "；" + emptyOrders.length + " 张空单（还没填货物）没有上传 · " + emptyOrders.length + " empty order(s) not uploaded";
     if(invalidOrders.length) msg += "；" + invalidOrders.length + " 张单有填写问题（数量为空/0/负数，或预计到达早于发货）没有上传，改好后再同步 · " + invalidOrders.length + " order(s) have invalid quantities or dates and were not uploaded — fix them and sync again";
+    if(conflictedOrders.length) msg += "；" + conflictedOrders.length + " 张单在服务器上也被别人改过，没有上传，请在弹窗里选保留哪一版 · " + conflictedOrders.length + " order(s) were also changed on the server and were NOT uploaded — choose which version to keep in the pop-up";
     if(!saveOk){
       result.classList.add("err");
       msg += "；但本机存储空间不足，本机状态没能存下来，请删掉一些照片后再同步一次 · But this device's storage is full and the local state could not be saved — remove some photos and sync again";
@@ -1963,6 +2115,7 @@ function doSync(){
       backToList();
       toast("你正在看的采购单已在服务器上被删除，已返回列表 · The order you were viewing was deleted on the server — back to the list", 5200);
     }
+    if(Object.keys(syncConflicts).length) renderConflictModal();
   }).catch(function(err){
     window.__zptbApplying = false;
     syncBusy = false;
@@ -2052,7 +2205,8 @@ function checkAccountOwner(){
   var prev = null;
   try{ prev = localStorage.getItem(OWNER_KEY); }catch(e){}
   if(prev && prev !== uidStr){
-    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
+    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {}, serverHash: {} };
+    syncConflicts = {};
     current = null;
     try{
       localStorage.removeItem(LAST_SYNC_KEY);
