@@ -57,6 +57,16 @@
         color:#fff; text-decoration:none; font-size:13.5px; font-weight:600; padding:0 15px; min-height:2.6rem; transition:background .15s; white-space:nowrap; }
       .hub-btn:hover{ background:rgba(255,255,255,.12); }
       .hub-btn svg{ width:16px; height:16px; flex:none; }
+      /* second header row: signed-in account pill + log-out pill (same as the other sites) */
+      .topbar-sub{ max-width:1060px; margin:0 auto; padding:0 20px 14px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+      .user-pill{ display:inline-flex; align-items:center; border:1px solid rgba(255,255,255,.45); border-radius:999px;
+        color:#fff; font-size:13.5px; font-weight:500; padding:0 15px; min-height:2.6rem; white-space:nowrap; }
+      .user-pill b{ font-weight:700; margin-left:4px; }
+      .logout-btn{ flex:none; display:inline-flex; flex-direction:column; align-items:center; justify-content:center; line-height:1.3;
+        border:1px solid rgba(255,255,255,.45); border-radius:999px; background:transparent;
+        color:#fff; font-size:13.5px; font-weight:600; padding:0 15px; min-height:2.6rem; cursor:pointer; font-family:inherit; transition:background .15s; white-space:nowrap; }
+      .logout-btn:hover{ background:rgba(255,255,255,.12); }
+      .logout-btn .lo-en{ font-size:9.5px; font-weight:500; opacity:.78; letter-spacing:.02em; }
       @media (max-width:560px){
         .topbar-in{ gap:9px; padding:12px; }
         .topbar img.logo{ height:36px; }
@@ -66,6 +76,10 @@
         .hub-btn{ min-height:2.2rem; padding:0 9px; font-size:12px; }
         .hub-btn svg{ display:none; }
         .hub-txt .hub-en{ font-size:8px; letter-spacing:0; }
+        .topbar-sub{ padding:0 12px 10px; gap:8px; }
+        .user-pill{ min-height:2.2rem; padding:0 10px; font-size:12px; }
+        .logout-btn{ min-height:2.2rem; padding:0 10px; font-size:12px; }
+        .logout-btn .lo-en{ font-size:8px; letter-spacing:0; }
       }
       /* ---------- warning bar ---------- */
       .warn{ background:var(--warn-bg); color:var(--warn-ink); border-bottom:1px solid var(--warn-line); }
@@ -284,6 +298,10 @@
           <span class="hub-txt"><span>返回工作台</span><span class="hub-en">Back to Workbench</span></span>
         </a>
       </div>
+      <div class="topbar-sub">
+        <span class="user-pill">登录账号 Logged in ·<b id="hdr-user">…</b></span>
+        <button type="button" class="logout-btn" id="btn-logout">退出登录<span class="lo-en">Log out</span></button>
+      </div>
     </header>
     <div class="warn">
       <div class="warn-in">
@@ -470,6 +488,64 @@ var CATS = [
 var COLORS = [["白色","White"],["黑色","Black"],["红色","Red"],["黄色","Yellow"],["蓝色","Blue"],["绿色","Green"],
   ["灰色","Grey"],["藏青色","Navy"],["粉色","Pink"],["橙色","Orange"],["紫色","Purple"],["棕色","Brown"]];
 var SIZES = ["XS","S","M","L","XL","2XL","3XL","4XL","5XL","6XL","均码 Free Size"];
+/* ---------- shared size / colour config (Workbench → 设置 Settings) ----------
+   The Workbench settings page maintains one shared list of sizes and colours
+   (GET /api/bulk/config, fields: sizes, colors). Whatever is added there —
+   e.g. a new size like 2XS — must appear in this site's dropdowns too, so the
+   lists above are MERGED with the shared config (presets are never dropped,
+   duplicates are skipped). The last fetched config is cached on this device;
+   if the API can't be reached, presets + cache are used so the dropdowns are
+   never empty. The fetch itself lives in the cloud script (fetchBulkConfig). */
+var BULK_CONFIG_KEY = "zptb_bulk_config";
+function sharedSizeName(s){
+  if(s == null) return "";
+  if(typeof s === "string") return s.trim();
+  return String(s.name || s.label || s.value || s.zh || s.en || "").trim();
+}
+function sharedColorPair(c){
+  if(c == null) return null;
+  if(typeof c === "string"){ var zh = c.trim(); return zh ? [zh, zh] : null; }
+  if(Array.isArray(c)){ var z2 = String(c[0] || "").trim(); return z2 ? [z2, String(c[1] || c[0]).trim()] : null; }
+  var z3 = String(c.zh || c.name || c.label || c.value || "").trim();
+  return z3 ? [z3, String(c.en || c.zh || c.name).trim()] : null;
+}
+function mergeBulkConfig(cfg){
+  if(!cfg) return;
+  var data = cfg.config || cfg.data || cfg;
+  if(!data) return;
+  if(Array.isArray(data.sizes)){
+    data.sizes.forEach(function(s){
+      var name = sharedSizeName(s);
+      if(!name || SIZES.indexOf(name) >= 0) return;
+      /* keep “均码 Free Size” last, like the preset order */
+      var freeIdx = SIZES.indexOf("均码 Free Size");
+      if(freeIdx >= 0) SIZES.splice(freeIdx, 0, name); else SIZES.push(name);
+    });
+  }
+  var colorList = data.colors || data.colours;
+  if(Array.isArray(colorList)){
+    colorList.forEach(function(c){
+      var pair = sharedColorPair(c);
+      if(!pair) return;
+      var exists = COLORS.some(function(p){ return p[0] === pair[0]; });
+      if(exists) return;
+      /* a shared colour given as a bare name may match a preset's English name */
+      var preset = null;
+      COLORS.forEach(function(p){ if(p[1] === pair[0]) preset = p; });
+      if(preset) return;
+      if(pair[1] === pair[0]){
+        /* bare Chinese name: no English label known, show the name itself */
+        COLORS.push([pair[0], ""]);
+      } else {
+        COLORS.push(pair);
+      }
+    });
+  }
+}
+try{
+  var __bulkCfgCache = JSON.parse(localStorage.getItem(BULK_CONFIG_KEY) || "null");
+  if(__bulkCfgCache) mergeBulkConfig(__bulkCfgCache);
+}catch(e){}
 var UNITS_QTY = [["件","pcs"],["个","pcs"],["卷","rolls"],["包","packs"],["箱","boxes"],["米","m"],["码","yd"],["条","strips"],["套","sets"],["双","pairs"]];
 var UNITS_WT = [["kg","kg"],["g","g"],["吨","t"],["斤","jin"]];
 
@@ -678,12 +754,21 @@ $("f-container").addEventListener("input", function(){ if(current){ current.cont
 
 function colorOptions(sel){
   var h = '<option value="">— 选择颜色 Colour —</option>';
-  COLORS.forEach(function(c){ h += '<option value="' + esc(c[0]) + '"' + (c[0] === sel ? " selected" : "") + ">" + c[0] + " " + c[1] + "</option>"; });
+  var found = false;
+  COLORS.forEach(function(c){
+    if(c[0] === sel) found = true;
+    h += '<option value="' + esc(c[0]) + '"' + (c[0] === sel ? " selected" : "") + ">" + esc(c[0]) + (c[1] ? " " + esc(c[1]) : "") + "</option>";
+  });
+  /* a value already saved on an order (e.g. from an imported file) that is not
+     in the list must still show — otherwise the select renders blank and the
+     value looks lost */
+  if(sel && !found) h += '<option value="' + esc(sel) + '" selected>' + esc(sel) + "</option>";
   return h;
 }
 function sizeOptions(sel){
   var h = '<option value="">— 码数 Size —</option>';
   SIZES.forEach(function(s){ h += '<option value="' + esc(s) + '"' + (s === sel ? " selected" : "") + ">" + esc(s) + "</option>"; });
+  if(sel && SIZES.indexOf(sel) < 0) h += '<option value="' + esc(sel) + '" selected>' + esc(sel) + "</option>";
   return h;
 }
 function subOptions(catId, sel){
@@ -1596,7 +1681,29 @@ function updateSyncBar(){
     $("sync-user").innerHTML = "当前用户 <b>" + esc(cloudUser.username || "") + "</b>" +
       (cloudUser.duty ? " · " + esc(cloudUser.duty) : "") + "<br />";
   }
+  var hdrUser = $("hdr-user");
+  if(hdrUser) hdrUser.textContent = cloudUser ? (cloudUser.username || "") : "…";
 }
+
+/* ---------- shared size / colour config ----------
+   Pull the shared lists maintained in the Workbench settings (the same
+   config the bulk-orders site uses) and merge them into this site's size
+   and colour dropdowns. Merging never removes presets; the result is
+   cached on this device, and any failure just leaves presets + cache in
+   place — the dropdowns are never left empty. */
+function fetchBulkConfig(){
+  return apiJson("/api/bulk/config").then(function(cfg){
+    if(!cfg) return;
+    var data = cfg.config || cfg.data || cfg;
+    if(!data || (!Array.isArray(data.sizes) && !Array.isArray(data.colors) && !Array.isArray(data.colours))) return;
+    mergeBulkConfig(data);
+    try{ localStorage.setItem(BULK_CONFIG_KEY, JSON.stringify(data)); }catch(e){}
+    if(current) renderRows(); /* rebuild the open editor so the new options appear */
+  }).catch(function(){ /* offline / not available: presets + on-device cache already applied */ });
+}
+
+/* ---------- log out (same as the other sites: drop the token, back to the hub login) ---------- */
+$("btn-logout").addEventListener("click", function(){ goLogin(); });
 var __origRenderHome = renderHome;
 renderHome = function(){ __origRenderHome(); updateSyncBar(); };
 
@@ -2244,6 +2351,7 @@ function initCloud(){
     cloudUsers = arr.filter(function(u){ return u && u.id != null; });
     if(current) renderVisPanel();
     updateSyncBar();
+    fetchBulkConfig(); /* shared sizes/colours from the Workbench settings */
     autoPull(); /* opening the page pulls other people's orders and any admin clear once */
   }).catch(function(){
     if(meOk) return; /* the login check itself succeeded; a later step failed */
@@ -2257,6 +2365,7 @@ function initCloud(){
       updateSyncBar();
       renderHome();
       openGate();
+      fetchBulkConfig();
       toast("连不上服务器，先按上次登录的账号和权限打开；同步要等联网后再点 · Can't reach the server — opened with the last verified account; sync once you're back online", 7000);
     } else {
       var gt = $("auth-gate-text");
