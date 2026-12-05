@@ -173,6 +173,9 @@
       .sync-btn:disabled{ background:#939fb2; border-color:#939fb2; color:#fff; cursor:not-allowed; }
       .sync-btn .en{ display:block; font-size:13.5px; color:#eef1f6; margin-top:4px; }
       .sync-btn.ready .en{ color:#5c4700; }
+      .sync-btn.ghost{ margin-top:12px; background:transparent; border:1.5px solid var(--blue); color:var(--blue); }
+      .sync-btn.ghost .en{ color:var(--ink2); }
+      .sync-btn.ghost:disabled{ background:transparent; border-color:var(--line); color:var(--ink2); }
       .sync-result{ margin-top:14px; font-size:14px; line-height:1.6; color:var(--green); font-weight:600; min-height:1.2em; }
       .sync-result.err{ color:var(--red); }
       .vis-users{ display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
@@ -227,9 +230,11 @@
           <div class="sync-meta">
             <span id="sync-user"></span>
             待上传 <b id="sync-pending">0</b> 条 · 上次同步：<b id="sync-last">从未 Never</b><br />
-            <span class="en">Pending uploads &amp; last sync time. Nothing is uploaded until you tap the button.</span>
+            「刷新」只下载别人的新单和服务器上的删除，不上传本机数据；打开页面时也会自动刷新一次。<br />
+            <span class="en">Pending uploads &amp; last sync time. Refresh only downloads other people's orders and server deletions — it never uploads. The page also refreshes once when opened.</span>
           </div>
           <button class="sync-btn" id="btn-sync">一键上传服务器<span class="en">Upload to Server</span></button>
+          <button class="sync-btn ghost" id="btn-refresh">刷新 · 拉取最新<span class="en">Refresh — Pull Latest</span></button>
           <div class="sync-result" id="sync-result"></div>
         </div>
         <div class="empty" id="perm-note" hidden>你没有查看采购单的权限。<br /><span class="en">You don't have permission to view purchase orders.</span></div>
@@ -1335,7 +1340,15 @@ function apiJson(path, opts){
 function perm(key){
   if(!cloudPerms) return true;
   var v = cloudPerms[key];
-  return typeof v === "boolean" ? v : true;
+  if(typeof v === "boolean") return v;
+  /* The API sent an explicit permission set for procurement but left this
+     key out of it: a missing key in a known set means “not granted”, not
+     “allowed”. Only a set with no recognisable keys at all (an older API
+     shape) falls through to allowed, so nobody gets locked out by a
+     format change. */
+  var known = ["view", "create", "edit", "export", "delete", "manage"];
+  var hasAny = known.some(function(k){ return typeof cloudPerms[k] === "boolean"; });
+  return !hasAny;
 }
 function applyPermissions(){
   if(!perm("view")){
@@ -1428,6 +1441,10 @@ function updateSyncBar(){
   var canUpload = uploadableOrders().length > 0;
   syncBtn.classList.toggle("ready", canUpload && !syncBusy);
   syncBtn.disabled = syncBusy || !canUpload;
+  /* the refresh (pull-only) button stays tappable whenever no sync is
+     running — pulling must work even when there is nothing to upload */
+  var refreshBtn = $("btn-refresh");
+  if(refreshBtn) refreshBtn.disabled = syncBusy;
   var last = null;
   try{ last = localStorage.getItem(LAST_SYNC_KEY); }catch(e){}
   $("sync-last").textContent = fmtSyncTime(last);
@@ -1587,103 +1604,241 @@ $("sync-go").addEventListener("click", function(){
   doSync();
 });
 
-/* ---------- the sync itself: push local changes, then pull others' ---------- */
+/* ---------- pull helpers, shared by the full sync and the refresh button ---------- */
+function pullSince(since){
+  return apiJson("/api/sync/pull?since=" + encodeURIComponent(since || ""));
+}
+function storedSince(){
+  try{ return localStorage.getItem(LAST_SYNC_KEY) || ""; }catch(e){ return ""; }
+}
+
+/* ---------- admin clear epochs ----------
+   A Workbench “clear all” tombstones the orders the server knows about,
+   but orders that only ever lived on this phone have no server row and
+   no tombstone — without this they survived every clear, and the next
+   sync pushed them straight back, quietly undoing it. Every pull
+   reports the newest clear time per scope as clear_epochs; when the
+   procurement epoch is newer than the one this phone has applied, drop
+   every local order created before it. Orders created after the clear
+   are untouched. Runs inside applyPullResponse — i.e. before any push —
+   so pre-clear orders are dropped instead of re-uploaded. */
+var CLEAR_EPOCH_KEY = "zptb_purchase_clear_epoch";
+function epochMs(v){
+  if(v == null) return 0;
+  if(typeof v === "number") return isFinite(v) && v > 0 ? v : 0;
+  var n = Number(v);
+  if(isFinite(n) && n > 0) return n;
+  var t = Date.parse(v);
+  return isNaN(t) ? 0 : t;
+}
+function appliedClearEpoch(){ try{ return Number(localStorage.getItem(CLEAR_EPOCH_KEY)) || 0; }catch(e){ return 0; } }
+function applyClearEpochs(epochs){
+  if(!epochs) return 0;
+  var ep = epochMs(epochs.procurement != null ? epochs.procurement : epochs.purchase);
+  if(!ep || ep <= appliedClearEpoch()) return 0;
+  try{ localStorage.setItem(CLEAR_EPOCH_KEY, String(ep)); }catch(e){}
+  var dropped = 0;
+  state.orders = (state.orders || []).filter(function(o){
+    if(!o) return false;
+    var t = typeof o.createdAt === "number" ? o.createdAt : 0; /* no usable time: cannot be shown to postdate the clear */
+    if(t < ep){
+      dropped++;
+      if(state.dirty) delete state.dirty[o.id];
+      if(state.serverKnown) delete state.serverKnown[o.id];
+      if(current && current.id === o.id) current = null;
+      return false;
+    }
+    return true;
+  });
+  /* forget the sync cursor: the next pull must be a full one, so orders
+     other people created after the clear still arrive */
+  try{ localStorage.removeItem(LAST_SYNC_KEY); }catch(e){}
+  if(dropped) toast("管理员清空了服务器上的采购数据，本机 " + dropped + " 张清空前的采购单已一并清除 · The admin cleared the server data — " + dropped + " pre-clear order(s) stored on this device were removed too", 8000);
+  return dropped;
+}
+
+/* apply one pull response: clear epochs first, then tombstones and
+   changed orders. Local orders with unsynced edits are never overwritten
+   by a pulled copy — the local edit wins until it has been uploaded.
+   counts.downloaded is incremented for every applied change; resolves
+   to { purged, currentDeleted }. */
+function applyPullResponse(pullRes, counts){
+  var out = { purged: 0, currentDeleted: false };
+  if(!pullRes) return Promise.resolve(out);
+  var hadCurrent = current;
+  out.purged = applyClearEpochs(pullRes.clear_epochs);
+  if(hadCurrent && !current) out.currentDeleted = true; /* the open order was wiped by the clear */
+  var changes = pullRes.changes || pullRes.rows || pullRes.data || [];
+  var serverNow = pullRes.now || pullRes.server_time || pullRes.serverTime || new Date().toISOString();
+  var jobs = [];
+  window.__zptbApplying = true;
+  changes.forEach(function(ch){
+    if(!ch || (ch.table && ch.table !== "purchase_orders")) return;
+    var isDel = ch.deleted === 1 || ch.deleted === true;
+    if(isDel){
+      state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
+      if(state.dirty) delete state.dirty[ch.id];
+      if(state.serverKnown) delete state.serverKnown[ch.id];
+      if(current && current.id === ch.id){ current = null; out.currentDeleted = true; }
+      counts.downloaded++;
+      return;
+    }
+    var data = ch.data;
+    if(typeof data === "string"){ try{ data = JSON.parse(data); }catch(e){ data = null; } }
+    if(!data || !data.id) return;
+    if(!state.serverKnown) state.serverKnown = {};
+    state.serverKnown[data.id] = true; /* this order came from the server */
+    if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
+    jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
+      var found = false;
+      state.orders = state.orders.map(function(o){
+        if(o.id === hydrated.id){ found = true; return hydrated; }
+        return o;
+      });
+      if(!found) state.orders.push(hydrated);
+      counts.downloaded++;
+    }));
+  });
+  return Promise.all(jobs).then(function(){
+    window.__zptbApplying = false;
+    try{ localStorage.setItem(LAST_SYNC_KEY, serverNow); }catch(e){}
+    save();
+    return out;
+  });
+}
+/* pull once; if a clear was applied, pull once more with no cursor so
+   the post-clear server state is fully restored */
+function pullAndApply(counts, acc){
+  return pullSince(storedSince()).then(function(res){
+    return applyPullResponse(res, counts);
+  }).then(function(out){
+    acc.purged += out.purged;
+    acc.currentDeleted = acc.currentDeleted || out.currentDeleted;
+    if(out.purged) return pullAndApply(counts, acc);
+    return null;
+  });
+}
+
+/* ---------- refresh: pull only, never uploads ----------
+   The upload button is grey and disabled when there is nothing to send,
+   but pulling must stay possible at all times — other people's new
+   orders, server deletions and admin clears only ever arrive via a
+   pull. This button (and the quiet auto-pull when the page is opened
+   or brought back to the front) is that path. */
+var lastAutoPullAt = 0;
+function doPullOnly(opts){
+  opts = opts || {};
+  if(syncBusy) return Promise.resolve(false);
+  syncBusy = true;
+  updateSyncBar();
+  var result = $("sync-result");
+  if(!opts.quiet){ result.classList.remove("err"); result.textContent = "刷新中… Refreshing…"; }
+  var counts = { downloaded: 0 };
+  var acc = { purged: 0, currentDeleted: false };
+  return pullAndApply(counts, acc).then(function(){
+    syncBusy = false;
+    updateSyncBar();
+    renderHome();
+    if(!$("view-order").hidden && current) renderVisPanel();
+    if(acc.currentDeleted){
+      backToList();
+      toast("你正在看的采购单已在服务器上被删除，已返回列表 · The order you were viewing was deleted on the server — back to the list", 5200);
+      return true;
+    }
+    if(!opts.quiet || counts.downloaded || acc.purged){
+      var msg = "已刷新：下载 " + counts.downloaded + " 条，本机没有上传任何单 · Refreshed — downloaded " + counts.downloaded + ", nothing was uploaded";
+      result.classList.remove("err");
+      result.textContent = msg;
+      if(!opts.quiet) toast(msg, 4200);
+    }
+    return true;
+  }).catch(function(){
+    window.__zptbApplying = false;
+    syncBusy = false;
+    updateSyncBar();
+    if(!opts.quiet){
+      result.classList.add("err");
+      result.textContent = "刷新失败，请检查网络后再试 · Refresh failed — check the connection and try again";
+      toast("刷新失败 · Refresh failed");
+    }
+    return false;
+  });
+}
+function autoPull(){
+  var now = Date.now();
+  if(now - lastAutoPullAt < 60000) return; /* at most once a minute */
+  lastAutoPullAt = now;
+  doPullOnly({ quiet: true });
+}
+$("btn-refresh").addEventListener("click", function(){ doPullOnly({}); });
+document.addEventListener("visibilitychange", function(){
+  if(!document.hidden && getToken()) autoPull();
+});
+
+/* ---------- the sync itself: pull (applies clears), push, pull again ---------- */
 function doSync(){
   if(syncBusy) return;
   syncBusy = true;
-  var btn = $("btn-sync");
   var result = $("sync-result");
-  updateSyncBar(); /* greys the button out while the sync runs */
+  updateSyncBar(); /* greys the buttons out while the sync runs */
   result.classList.remove("err");
   result.textContent = "同步中… Syncing…";
-  var allPending = pendingOrders();
-  var emptyOrders = allPending.filter(function(o){ return !o.rows.length; });
-  var invalidOrders = allPending.filter(function(o){ return o.rows.length && validateOrder(o).length; });
-  var pending = allPending.filter(function(o){ return o.rows.length && !validateOrder(o).length; });
-  var uploaded = 0, downloaded = 0, photoPending = 0, prepFailed = 0, currentDeleted = false;
+  var counts = { downloaded: 0 };
+  var acc = { purged: 0, currentDeleted: false };
+  var uploaded = 0, photoPending = 0, prepFailed = 0;
+  var emptyOrders = [], invalidOrders = [];
 
-  var prepJobs = pending.map(function(o){
-    return prepareOrderForPush(o).then(
-      function(copy){ return { order: o, copy: copy, photoFailed: copy.__photoFailed || 0 }; },
-      function(){ prepFailed++; return null; }
-    );
-  });
-
-  Promise.all(prepJobs).then(function(prepared){
-    var ready = prepared.filter(function(x){ return !!x; });
-    if(!ready.length) return null;
-    var changes = ready.map(function(x){
-      var data = x.copy;
-      delete data.__photoFailed;
-      return { table: "purchase_orders", id: x.order.id, data: data, deleted: 0 };
+  /* Pull BEFORE pushing: the pull response carries the admin clear
+     epochs, so orders from before a clear are dropped here instead of
+     being re-uploaded and quietly undoing the clear. */
+  pullAndApply(counts, acc).then(function(){
+    var allPending = pendingOrders();
+    emptyOrders = allPending.filter(function(o){ return !o.rows.length; });
+    invalidOrders = allPending.filter(function(o){ return o.rows.length && validateOrder(o).length; });
+    var pending = allPending.filter(function(o){ return o.rows.length && !validateOrder(o).length; });
+    var prepJobs = pending.map(function(o){
+      return prepareOrderForPush(o).then(
+        function(copy){ return { order: o, copy: copy, photoFailed: copy.__photoFailed || 0 }; },
+        function(){ prepFailed++; return null; }
+      );
     });
-    return apiJson("/api/sync/push", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ changes: changes })
-    }).then(function(){
-      uploaded = ready.length;
-      ready.forEach(function(x){
-        if(x.photoFailed){ photoPending++; state.dirty[x.order.id] = true; /* keep dirty: photos retry next sync */ }
-        else delete state.dirty[x.order.id];
-        if(!state.serverKnown) state.serverKnown = {};
-        state.serverKnown[x.order.id] = true; /* the server now has this order */
+    return Promise.all(prepJobs).then(function(prepared){
+      var ready = prepared.filter(function(x){ return !!x; });
+      if(!ready.length) return null;
+      var changes = ready.map(function(x){
+        var data = x.copy;
+        delete data.__photoFailed;
+        return { table: "purchase_orders", id: x.order.id, data: data, deleted: 0 };
+      });
+      return apiJson("/api/sync/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ changes: changes })
+      }).then(function(){
+        uploaded = ready.length;
+        ready.forEach(function(x){
+          if(x.photoFailed){ photoPending++; state.dirty[x.order.id] = true; /* keep dirty: photos retry next sync */ }
+          else delete state.dirty[x.order.id];
+          if(!state.serverKnown) state.serverKnown = {};
+          state.serverKnown[x.order.id] = true; /* the server now has this order */
+        });
       });
     });
   }).then(function(){
-    var since = "";
-    try{ since = localStorage.getItem(LAST_SYNC_KEY) || ""; }catch(e){}
-    return apiJson("/api/sync/pull?since=" + encodeURIComponent(since));
-  }).then(function(pullRes){
-    var changes = (pullRes && (pullRes.changes || pullRes.rows || pullRes.data)) || [];
-    var serverNow = (pullRes && (pullRes.now || pullRes.server_time || pullRes.serverTime)) || new Date().toISOString();
-    var jobs = [];
-    window.__zptbApplying = true;
-    changes.forEach(function(ch){
-      if(!ch || (ch.table && ch.table !== "purchase_orders")) return;
-      var isDel = ch.deleted === 1 || ch.deleted === true;
-      if(isDel){
-        state.orders = state.orders.filter(function(o){ return o.id !== ch.id; });
-        if(state.dirty) delete state.dirty[ch.id];
-        if(state.serverKnown) delete state.serverKnown[ch.id];
-        if(current && current.id === ch.id){ current = null; currentDeleted = true; }
-        downloaded++;
-        return;
-      }
-      var data = ch.data;
-      if(typeof data === "string"){ try{ data = JSON.parse(data); }catch(e){ data = null; } }
-      if(!data || !data.id) return;
-      if(!state.serverKnown) state.serverKnown = {};
-      state.serverKnown[data.id] = true; /* this order came from the server */
-      if(state.dirty && state.dirty[data.id]) return; /* keep unsynced local edits */
-      jobs.push(hydrateOrderPhotos(data).then(function(hydrated){
-        var found = false;
-        state.orders = state.orders.map(function(o){
-          if(o.id === hydrated.id){ found = true; return hydrated; }
-          return o;
-        });
-        if(!found) state.orders.push(hydrated);
-        downloaded++;
-      }));
-    });
-    return Promise.all(jobs).then(function(){
-      window.__zptbApplying = false;
-      try{ localStorage.setItem(LAST_SYNC_KEY, serverNow); }catch(e){}
-      save();
-    });
+    return pullAndApply(counts, acc);
   }).then(function(){
     syncBusy = false;
     updateSyncBar();
     renderHome();
     if(!$("view-order").hidden && current) renderVisPanel();
-    var msg = "上传 " + uploaded + " 条，下载 " + downloaded + " 条 · Uploaded " + uploaded + ", downloaded " + downloaded;
+    var msg = "上传 " + uploaded + " 条，下载 " + counts.downloaded + " 条 · Uploaded " + uploaded + ", downloaded " + counts.downloaded;
     if(photoPending) msg += "；" + photoPending + " 张单已上传，但有照片没传上去，下次同步会自动补传 · " + photoPending + " order(s) uploaded, but some photos are still pending and will be sent on the next sync";
     if(prepFailed) msg += "；" + prepFailed + " 张单准备失败，没有上传，下次同步再试 · " + prepFailed + " order(s) could not be prepared and were not uploaded — will retry next sync";
     if(emptyOrders.length) msg += "；" + emptyOrders.length + " 张空单（还没填货物）没有上传 · " + emptyOrders.length + " empty order(s) not uploaded";
     if(invalidOrders.length) msg += "；" + invalidOrders.length + " 张单有填写问题（数量为空/0/负数，或预计到达早于发货）没有上传，改好后再同步 · " + invalidOrders.length + " order(s) have invalid quantities or dates and were not uploaded — fix them and sync again";
     result.textContent = msg;
     toast(msg, 6500);
-    if(currentDeleted){
+    if(acc.currentDeleted){
       backToList();
       toast("你正在看的采购单已在服务器上被删除，已返回列表 · The order you were viewing was deleted on the server — back to the list", 5200);
     }
@@ -1760,11 +1915,42 @@ window.__zptbRequestDelete = function(order){
 };
 $("delreq-cancel").addEventListener("click", function(){ $("delreq-mask").classList.remove("open"); });
 
+/* ---------- one device, one account ----------
+   Local orders belong to the account that was signed in when they were
+   made. If a different account signs in on this device, the previous
+   account's on-device orders (including never-uploaded ones, which may
+   be restricted to people this account cannot see) are cleared, and the
+   sync cursor and applied clear epoch go with them — otherwise the two
+   accounts' data silently mixes on one phone. The first sign-in after
+   this check exists only records the owner; it never wipes. */
+var OWNER_KEY = "zptb_purchase_owner";
+function checkAccountOwner(){
+  if(!cloudUser) return;
+  var uidStr = cloudUser.id != null ? String(cloudUser.id) : (cloudUser.username || "");
+  if(!uidStr) return;
+  var prev = null;
+  try{ prev = localStorage.getItem(OWNER_KEY); }catch(e){}
+  if(prev && prev !== uidStr){
+    state = { orders: [], customSubs: {}, dirty: {}, photoKeys: {}, serverKnown: {} };
+    current = null;
+    try{
+      localStorage.removeItem(LAST_SYNC_KEY);
+      localStorage.removeItem(CLEAR_EPOCH_KEY);
+    }catch(e){}
+    save();
+    renderHome();
+    show("home");
+    toast("检测到换了登录账号，本机上一个账号的采购单已清掉，正在拉取这个账号的单 · Different account signed in — the previous account's on-device orders were cleared; pulling this account's orders now", 7000);
+  }
+  try{ localStorage.setItem(OWNER_KEY, uidStr); }catch(e){}
+}
+
 /* ---------- startup: exchange the hub login code, then load user + accounts ---------- */
 function initCloud(){
   apiJson("/api/auth/me").then(function(me){
     wipeLocalForCloudOnce(); /* login verified — now it is safe to clear pre-cloud local data */
     cloudUser = (me && (me.user || me)) || null;
+    checkAccountOwner(); /* a different account on this device starts from its own data */
     var perms = (cloudUser && cloudUser.permissions) || (me && me.permissions) || null;
     if(perms) cloudPerms = perms.procurement || perms.purchasing || perms;
     applyPermissions();
@@ -1776,6 +1962,7 @@ function initCloud(){
     cloudUsers = arr.filter(function(u){ return u && u.id != null; });
     if(current) renderVisPanel();
     updateSyncBar();
+    autoPull(); /* opening the page pulls other people's orders and any admin clear once */
   }).catch(function(){ /* apiFetch already redirects to login on 401 */ });
 }
 (function boot(){
