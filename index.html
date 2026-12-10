@@ -566,9 +566,17 @@ function sharedSizeName(s){
   if(typeof s === "string") return canonicalSize(s);
   return canonicalSize(String(s.name || s.label || s.value || s.zh || s.en || ""));
 }
+var SHARED_COLOR_EN = {"白色":"White","黑色":"Black","红色":"Red","黄色":"Yellow","蓝色":"Blue","绿色":"Green","灰色":"Grey","藏青色":"Navy","藏青":"Navy","粉色":"Pink","橙色":"Orange","紫色":"Purple","棕色":"Brown","咖啡色":"Coffee","米色":"Beige","卡其色":"Khaki","酒红色":"Wine Red","天蓝色":"Sky Blue","深蓝色":"Dark Blue","浅蓝色":"Light Blue","军绿色":"Army Green","墨绿色":"Dark Green","金色":"Gold","银色":"Silver","白":"White","黑":"Black","红":"Red","黄":"Yellow","蓝":"Blue","绿":"Green","灰":"Grey","粉":"Pink","橙":"Orange","紫":"Purple","棕":"Brown"};
 function sharedColorPair(c){
   if(c == null) return null;
-  if(typeof c === "string"){ var zh = c.trim(); return zh ? [zh, zh] : null; }
+  if(typeof c === "string"){
+    var t = c.trim(); if(!t) return null;
+    /* shared config stores colours as "中文 English" — split so the
+       Chinese part matches presets instead of duplicating the colour */
+    var m = /^([^\x00-\xff]+?)\s+([A-Za-z][A-Za-z .'-]*)$/.exec(t);
+    if(m) return [m[1].trim(), m[2].trim()];
+    return [t, SHARED_COLOR_EN[t] || t];
+  }
   if(Array.isArray(c)){ var z2 = String(c[0] || "").trim(); return z2 ? [z2, String(c[1] || c[0]).trim()] : null; }
   var z3 = String(c.zh || c.name || c.label || c.value || "").trim();
   return z3 ? [z3, String(c.en || c.zh || c.name).trim()] : null;
