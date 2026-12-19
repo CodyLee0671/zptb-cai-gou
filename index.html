@@ -537,6 +537,26 @@ input[type=checkbox],input[type=radio]{accent-color:#10304f}
   .toast,#toast{background:#e8eff6;color:#0b243c}
 }
 </style>
+<style id="zptb-audit-v5">
+/* zptb-audit-v5: seven-site UI unification audit fixes. Display only. */
+/* entry icons: one stroke weight everywhere */
+.zptb-entry-ic svg,.zptb-entry-icon svg,.hc-icon svg,.entry-icon svg,.course-icon svg,.card .icon svg,.home-card .ic svg{stroke-width:1.8}
+/* back-to-hub capsule: English suffix + chevron one size */
+.topbar .hub-en,.topbar .hub-suffix,.topbar .hub-link .en{font-size:11px;font-weight:500;opacity:.78}
+.topbar .hub-chev,.topbar .chev{font-size:15px;line-height:1;opacity:.85}
+@media (max-width:680px){
+  .entries,.home-cards,.home-actions{grid-template-columns:1fr 1fr;gap:12px !important}
+  button.zptb-entry-card{padding:18px 10px;min-height:210px;gap:6px}
+  .zptb-entry-ic{width:44px;height:44px;border-radius:12px;margin-bottom:8px}
+  .zptb-entry-ic svg{width:22px;height:22px}
+  .zptb-entry-title-en,.zptb-entry-title-zh{font-size:clamp(15px,4.4vw,18px);line-height:1.35}
+  .zptb-entry-desc{font-size:12.5px;line-height:1.5;margin-top:6px}
+  .zptb-entry-go{font-size:13px;margin-top:8px}
+}
+/* sync button English inline, same as other sites */
+.sync-btn .en{display:inline;font-size:12px;color:var(--ink2);font-weight:400;margin-top:0}
+#btn-sync .en{color:#5c4700}
+</style>
 </head>
   <body>
     <header class="topbar">
@@ -586,14 +606,14 @@ input[type=checkbox],input[type=radio]{accent-color:#10304f}
             <span class="en">Pending uploads &amp; last sync time. Refresh only downloads other people's orders and server deletions — it never uploads. The page also refreshes once when opened.</span>
           </div>
           <div class="sync-btn-row">
-            <button class="sync-btn" id="btn-refresh">↻ 刷新拉取</button>
-            <button class="sync-btn" id="btn-sync">⬆ 一键上传服务器<span class="cnt" id="sync-count"></span></button>
+            <button class="sync-btn" id="btn-refresh">↻ 刷新拉取 <span class="en">Refresh</span></button>
+            <button class="sync-btn" id="btn-sync">⬆ 一键上传服务器 <span class="en">Upload</span><span class="cnt" id="sync-count"></span></button>
           </div>
           <div class="sync-result" id="sync-result"></div>
         </div>
         <div class="home-actions">
-          <button class="big-new zptb-entry-card" id="btn-new"><span class="zptb-entry-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h7l5 5v13H6z"/><path d="M13 3v5h5"/><path d="M12 11v6M9 14h6"/></svg></span><span class="zptb-entry-title-en">New Purchase Order</span><span class="zptb-entry-title-zh">新建采购单</span><span class="zptb-entry-desc"><span class="zptb-entry-desc-zh">新建一张采购单并填写</span><span class="zptb-entry-desc-en">Create and fill in a new purchase order</span></span><span class="zptb-entry-go">Open 进入 →</span></button>
-          <button class="big-import zptb-entry-card" id="btn-import"><span class="zptb-entry-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span><span class="zptb-entry-title-en">Import Purchase Order</span><span class="zptb-entry-title-zh">导入采购单</span><span class="zptb-entry-desc"><span class="zptb-entry-desc-zh">从 Excel 文件导入采购单</span><span class="zptb-entry-desc-en">Import purchase orders from Excel files</span></span><span class="zptb-entry-go">Open 进入 →</span></button>
+          <button class="big-new zptb-entry-card" id="btn-new"><span class="zptb-entry-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h7l5 5v13H6z"/><path d="M13 3v5h5"/><path d="M12 11v6M9 14h6"/></svg></span><span class="zptb-entry-title-en">New Purchase Order</span><span class="zptb-entry-title-zh">新建采购单</span><span class="zptb-entry-desc"><span class="zptb-entry-desc-zh">新建一张采购单并填写</span><span class="zptb-entry-desc-en">Create and fill in a new purchase order</span></span><span class="zptb-entry-go">进入 / Open →</span></button>
+          <button class="big-import zptb-entry-card" id="btn-import"><span class="zptb-entry-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span><span class="zptb-entry-title-en">Import Purchase Order</span><span class="zptb-entry-title-zh">导入采购单</span><span class="zptb-entry-desc"><span class="zptb-entry-desc-zh">从 Excel 文件导入采购单</span><span class="zptb-entry-desc-en">Import purchase orders from Excel files</span></span><span class="zptb-entry-go">进入 / Open →</span></button>
         </div>
         <div class="empty" id="perm-note" hidden>你没有查看采购单的权限。<br /><span class="en">You don't have permission to view purchase orders.</span></div>
         <div class="sec-title">采购单列表 <span class="en">Purchase Orders</span></div>
