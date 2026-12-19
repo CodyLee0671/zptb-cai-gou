@@ -2109,7 +2109,7 @@ function fetchNotifications(){
   if(!getToken()) return; /* not signed in: no bell */
   var btn = $("btn-bell");
   if(btn) btn.hidden = false;
-  apiJson("/api/notifications?limit=50").then(function(j){
+  apiJson("/api/notifications?limit=50&site=hub").then(function(j){
     var arr = (j && (j.notifications || j.data)) || [];
     notifItems = Array.isArray(arr) ? arr : [];
     var unread = (j && typeof j.unread_count === "number") ? j.unread_count : unreadNotifCount();
@@ -2181,7 +2181,7 @@ $("btn-readall").addEventListener("click", function(){
   notifItems.forEach(function(n){ if(!n.read_at) n.read_at = now; });
   setBellBadge(0);
   renderNotifs();
-  postNotificationsRead({ all: true });
+  postNotificationsRead({ all: true, site: 'hub' });
 });
 var __origRenderHome = renderHome;
 renderHome = function(){ __origRenderHome(); updateSyncBar(); };
