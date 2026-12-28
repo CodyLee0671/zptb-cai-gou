@@ -1306,7 +1306,7 @@ function rowHtml(row, idx){
     "</div>";
 }
 
-/* ===== 新增仓库货品 (2026.12.28.13): procurement can create goods on the spot ===== */
+/* ===== 新增仓库货品 (2026.12.28.14): procurement can create goods on the spot ===== */
 function openAddGoods(row){
   var old = document.getElementById("add-goods-mask"); if(old) old.remove();
   var kind = row.cat;
@@ -3459,7 +3459,7 @@ function initCloud(){
      settings page, so no entry on the main page there (marker only). -->
 <script>
 (function(){
-  var ZPTB_PAGE_VERSION = '2026.12.28.13';
+  var ZPTB_PAGE_VERSION = '2026.12.28.14';
   window.ZPTB_PAGE_VERSION = ZPTB_PAGE_VERSION;
   var latest = null, checking = false;
   var css = document.createElement('style');
