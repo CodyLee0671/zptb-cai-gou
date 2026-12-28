@@ -900,7 +900,14 @@ function normalizeWhItem(raw){
   if(available == null) available = qty - reserved;
   return { id: raw.id || raw.itemId || raw.item_id || "", code: raw.code || "", kind: kind,
     name: raw.name || [nameZh, nameEn].filter(Boolean).join(" ") || raw.code || "",
-    nameZh: nameZh, nameEn: nameEn, color: raw.color || raw.colour || "", spec: raw.spec || "",
+    nameZh: nameZh, nameEn: nameEn, color: raw.color || raw.colour || "", spec: raw.spec || raw.size || "",
+    composition: raw.composition || "", gsm: raw.gsm == null ? "" : String(raw.gsm),
+    width: raw.width == null ? "" : String(raw.width),
+    fabricType: raw.fabricType || raw.weaveType || raw.subZh || raw.sub || "",
+    yarnCount: raw.yarnCount || raw.count || "", density: raw.density || "",
+    warp: raw.warp || "", weft: raw.weft || "", shrinkage: raw.shrinkage == null ? "" : String(raw.shrinkage),
+    lotRequirement: raw.lotRequirement || "", material: raw.material || "",
+    packaging: raw.packaging || raw.package || "", supplier: raw.supplier || "", remark: raw.remark || "",
     unit: raw.unit || (kind === "fabric" ? "米 m" : ""), qty: qty, reserved: reserved, available: available,
     active: raw.active !== false && !raw.mergedInto && !raw.merged_into };
 }
@@ -920,13 +927,26 @@ function setWhCatalog(j){
 function whItemById(id){ for(var i=0;i<WH_CATALOG.length;i++) if(id && String(WH_CATALOG[i].id) === String(id)) return WH_CATALOG[i]; return null; }
 function whItemByCode(code){ for(var i=0;i<WH_CATALOG.length;i++) if(code && WH_CATALOG[i].code === code) return WH_CATALOG[i]; return null; }
 function whItemForRow(row){ return row ? (whItemById(row.warehouse_item_id) || whItemByCode(row.warehouse_code)) : null; }
+function whSpecText(it, limit){
+  if(!it) return "";
+  var out=[];
+  function add(k,v,suf){ if(v) out.push(k+" "+v+(suf||"")); }
+  if(it.kind==="fabric"){
+    add("成分",it.composition); add("克重",it.gsm," g/m²"); add("幅宽",it.width," cm");
+    add("织法/布种",it.fabricType); add("纱支",it.yarnCount); add("密度",it.density);
+    add("经向",it.warp); add("纬向",it.weft); add("缩水率",it.shrinkage," %");
+    add("缸号要求",it.lotRequirement); add("规格",it.spec);
+  } else { add("规格尺寸",it.spec); add("材质",it.material); add("包装",it.packaging); }
+  add("供应商",it.supplier);
+  return out.slice(0,limit||8).join(" · ");
+}
 function normWhText(s){ return String(s == null ? "" : s).toLowerCase().replace(/[\s\-_\/,，、;；:：()（）]+/g, ""); }
 function matchWhCatalog(text, kind){
   var q = normWhText(text); if(!q) return null;
   var scored = [];
   WH_CATALOG.filter(function(it){ return it.kind === kind; }).forEach(function(it){
     var best = 0;
-    [it.code, it.name, it.nameZh, it.nameEn, [it.nameZh,it.color,it.spec].join(" "), [it.name,it.color].join(" ")].forEach(function(f){
+    [it.code, it.name, it.nameZh, it.nameEn, whSpecText(it,20), [it.nameZh,it.color,it.spec].join(" "), [it.name,it.color].join(" ")].forEach(function(f){
       var v = normWhText(f); if(!v) return;
       if(v === q) best = Math.max(best, 100);
       else if(v.indexOf(q) >= 0 || q.indexOf(v) >= 0) best = Math.max(best, 70 + Math.min(v.length, q.length));
@@ -944,6 +964,11 @@ function applyWhItemToRow(row, it){
   if(!row.name) row.name = it.nameZh || it.name || "";
   if(!row.color && it.color) row.color = it.color;
   if(row.cat === "accessory" && !row.spec && it.spec) row.spec = it.spec;
+  if(row.cat === "fabric"){
+    if(!row.composition && it.composition) row.composition = it.composition;
+    if(!row.gsm && it.gsm) row.gsm = it.gsm;
+    if(!row.width && it.width) row.width = it.width;
+  }
   return row;
 }
 
@@ -1227,7 +1252,7 @@ function whOptions(row){
   list.forEach(function(it){
     var v = it.code || it.id; if(v === selected) found = true;
     h += '<option value="' + esc(v) + '"' + (v === selected ? " selected" : "") + ">" + esc(it.name) +
-      (it.color ? " · " + esc(it.color) : "") + (it.spec ? " · " + esc(it.spec) : "") +
+      (it.color ? " · " + esc(it.color) : "") + (whSpecText(it,5) ? " · " + esc(whSpecText(it,5)) : "") +
       (it.code ? "（" + esc(it.code) + "）" : "") + " · 可用 Available " + it.available + esc(it.unit || "") + "</option>";
   });
   if(selected && !found) h += '<option value="' + esc(selected) + '" selected>旧货号 ' + esc(selected) + '（目录里没有，请重选 Reselect）</option>';
@@ -1281,7 +1306,7 @@ function rowHtml(row, idx){
     "</div>";
 }
 
-/* ===== 新增仓库货品 (2026.12.28.12): procurement can create goods on the spot ===== */
+/* ===== 新增仓库货品 (2026.12.28.13): procurement can create goods on the spot ===== */
 function openAddGoods(row){
   var old = document.getElementById("add-goods-mask"); if(old) old.remove();
   var kind = row.cat;
@@ -1298,8 +1323,26 @@ function openAddGoods(row){
           + '<input id="ag-unit-custom" type="text" placeholder="自定义单位" style="display:none;margin-top:8px" /></div>'
         : '<div class="field"><label>单位 Unit</label><input type="text" value="米 m" disabled /></div>')
     + '<div class="field"><label>颜色 Colour</label><input id="ag-color" type="text" /></div>'
-    + '<div class="field"><label>规格 Spec</label><input id="ag-spec" type="text" /></div>'
     + '<div class="field"><label>照片 Photo</label><input id="ag-photo" type="file" accept="image/*" /></div>'
+    + (kind === "fabric"
+      ? '<h4>布料规格 Fabric Specs</h4>'
+        + '<div class="field"><label>成分 Composition</label><input id="ag-composition" type="text" placeholder="如 65%涤 35%棉" /></div>'
+        + '<div class="field"><label>克重 GSM (g/m²)</label><input id="ag-gsm" type="number" inputmode="decimal" step="any" placeholder="如 180" /></div>'
+        + '<div class="field"><label>幅宽 Width (cm)</label><input id="ag-width" type="number" inputmode="decimal" step="any" placeholder="如 150" /></div>'
+        + '<div class="field"><label>织法 / 布种 Weave / Fabric Type</label><input id="ag-fabricType" type="text" /></div>'
+        + '<div class="field"><label>纱支 Yarn Count</label><input id="ag-yarnCount" type="text" /></div>'
+        + '<div class="field"><label>密度 Density</label><input id="ag-density" type="text" /></div>'
+        + '<div class="field"><label>经向 Warp</label><input id="ag-warp" type="text" /></div>'
+        + '<div class="field"><label>纬向 Weft</label><input id="ag-weft" type="text" /></div>'
+        + '<div class="field"><label>缩水率 Shrinkage (%)</label><input id="ag-shrinkage" type="number" inputmode="decimal" step="any" /></div>'
+        + '<div class="field"><label>缸号要求 Lot Requirement</label><input id="ag-lotRequirement" type="text" /></div>'
+        + '<div class="field"><label>其他规格 Other Spec</label><input id="ag-spec" type="text" /></div>'
+      : '<h4>辅料规格 Accessory Specs</h4>'
+        + '<div class="field"><label>规格尺寸 Size / Spec</label><input id="ag-spec" type="text" /></div>'
+        + '<div class="field"><label>材质 Material</label><input id="ag-material" type="text" /></div>'
+        + '<div class="field"><label>包装 Packaging</label><input id="ag-packaging" type="text" /></div>')
+    + '<div class="field"><label>供应商 Supplier</label><input id="ag-supplier" type="text" /></div>'
+    + '<div class="field"><label>备注 Remark</label><textarea id="ag-remark" rows="3"></textarea></div>'
     + '<div class="row"><button type="button" class="btn" id="ag-cancel">取消 Cancel</button>'
     + '<button type="button" class="btn primary" id="ag-save">保存货品 Save Goods</button></div></div>';
   document.body.appendChild(mask);
@@ -1337,6 +1380,22 @@ function openAddGoods(row){
     var item = { id: "item-" + uid(), code: code, kind: kind, nameZh: nameZh, nameEn: nameEn,
       color: mask.querySelector("#ag-color").value.trim(),
       spec: mask.querySelector("#ag-spec").value.trim(),
+      composition: kind === "fabric" ? mask.querySelector("#ag-composition").value.trim() : "",
+      gsm: kind === "fabric" ? mask.querySelector("#ag-gsm").value.trim() : "",
+      width: kind === "fabric" ? mask.querySelector("#ag-width").value.trim() : "",
+      fabricType: kind === "fabric" ? mask.querySelector("#ag-fabricType").value.trim() : "",
+      weaveType: kind === "fabric" ? mask.querySelector("#ag-fabricType").value.trim() : "",
+      yarnCount: kind === "fabric" ? mask.querySelector("#ag-yarnCount").value.trim() : "",
+      count: kind === "fabric" ? mask.querySelector("#ag-yarnCount").value.trim() : "",
+      density: kind === "fabric" ? mask.querySelector("#ag-density").value.trim() : "",
+      warp: kind === "fabric" ? mask.querySelector("#ag-warp").value.trim() : "",
+      weft: kind === "fabric" ? mask.querySelector("#ag-weft").value.trim() : "",
+      shrinkage: kind === "fabric" ? mask.querySelector("#ag-shrinkage").value.trim() : "",
+      lotRequirement: kind === "fabric" ? mask.querySelector("#ag-lotRequirement").value.trim() : "",
+      material: kind === "accessory" ? mask.querySelector("#ag-material").value.trim() : "",
+      packaging: kind === "accessory" ? mask.querySelector("#ag-packaging").value.trim() : "",
+      supplier: mask.querySelector("#ag-supplier").value.trim(),
+      remark: mask.querySelector("#ag-remark").value.trim(),
       unit: unit, lowUnit: kind === "fabric" ? "metre" : unit, photo: "", active: true };
     var file = mask.querySelector("#ag-photo").files[0];
     function submit(){
@@ -3400,7 +3459,7 @@ function initCloud(){
      settings page, so no entry on the main page there (marker only). -->
 <script>
 (function(){
-  var ZPTB_PAGE_VERSION = '2026.12.28.12';
+  var ZPTB_PAGE_VERSION = '2026.12.28.13';
   window.ZPTB_PAGE_VERSION = ZPTB_PAGE_VERSION;
   var latest = null, checking = false;
   var css = document.createElement('style');
