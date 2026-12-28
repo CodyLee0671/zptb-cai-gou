@@ -1237,7 +1237,9 @@ function whOptions(row){
 function rowHtml(row, idx){
   var wit = whItemForRow(row);
   var whField = (row.cat === "fabric" || row.cat === "accessory")
-    ? field("仓库货品", "Warehouse item *", '<select data-k="warehouse_item">' + whOptions(row) + "</select>" +
+    ? field("仓库货品", "Warehouse item *", '<input type="search" data-wh-search placeholder="搜货号/品名 Search goods" style="margin-bottom:8px" />' +
+        '<select data-k="warehouse_item">' + whOptions(row) + "</select>" +
+        '<button type="button" class="btn" data-add-goods style="margin-top:8px;width:100%">＋ 新增货品 Add Goods（没有就当场建）</button>' +
         '<div class="en" style="margin-top:6px">' + (wit
           ? "单位固定 Fixed unit: <b>" + esc(wit.unit) + "</b> · 在库 In stock " + wit.qty + esc(wit.unit) + " · 可用 Available " + wit.available + esc(wit.unit)
           : "必须选一件仓库货，单位自动固定。Select an item; its unit is fixed.") + "</div>")
@@ -1277,6 +1279,98 @@ function rowHtml(row, idx){
     '<div class="photos">' + photos +
     '<button type="button" class="photo-add" data-add-photo><span class="plus">＋</span>拍照/照片<span class="en">Photo</span></button></div>' +
     "</div>";
+}
+
+/* ===== 新增仓库货品 (2026.12.28.12): procurement can create goods on the spot ===== */
+function openAddGoods(row){
+  var old = document.getElementById("add-goods-mask"); if(old) old.remove();
+  var kind = row.cat;
+  var units = [["pcs","个/件 pcs"],["kg","公斤 kg"],["g","克 g"],["m","米 m"],["box","盒 box"],["pack","包 pack"],["roll","卷 roll"]];
+  var mask = document.createElement("div");
+  mask.className = "modal-mask open"; mask.id = "add-goods-mask";
+  mask.innerHTML = '<div class="modal"><h3>新增货品 Add Goods（' + (kind === "fabric" ? "布料 Fabric" : "辅料 Accessory") + '）</h3>'
+    + '<div class="field"><label>中文名 Chinese Name</label><input id="ag-zh" type="text" /></div>'
+    + '<div class="field"><label>英文名 English Name</label><input id="ag-en" type="text" /></div>'
+    + (kind === "accessory"
+        ? '<div class="field"><label>单位 Unit</label><select id="ag-unit">' +
+          units.map(function(u){ return '<option value="' + u[0] + '">' + u[1] + '</option>'; }).join("") +
+          '<option value="__custom">自定义 Custom</option></select>'
+          + '<input id="ag-unit-custom" type="text" placeholder="自定义单位" style="display:none;margin-top:8px" /></div>'
+        : '<div class="field"><label>单位 Unit</label><input type="text" value="米 m" disabled /></div>')
+    + '<div class="field"><label>颜色 Colour</label><input id="ag-color" type="text" /></div>'
+    + '<div class="field"><label>规格 Spec</label><input id="ag-spec" type="text" /></div>'
+    + '<div class="field"><label>照片 Photo</label><input id="ag-photo" type="file" accept="image/*" /></div>'
+    + '<div class="row"><button type="button" class="btn" id="ag-cancel">取消 Cancel</button>'
+    + '<button type="button" class="btn primary" id="ag-save">保存货品 Save Goods</button></div></div>';
+  document.body.appendChild(mask);
+  var zh = mask.querySelector("#ag-zh"), en = mask.querySelector("#ag-en");
+  var auto = { zh: "", en: "" }, timer = null;
+  function schedule(from){
+    clearTimeout(timer);
+    timer = setTimeout(function(){
+      var text = (from === "zh" ? zh : en).value.trim(); if(!text) return;
+      apiJson("/api/warehouse-v2/translate-name", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text, from: from }) }).then(function(j){
+        var target = from === "zh" ? en : zh, key = from === "zh" ? "en" : "zh";
+        if(j && j.translation && (!target.value.trim() || target.value === auto[key])){
+          target.value = j.translation; auto[key] = j.translation;
+        }
+      }).catch(function(){});
+    }, 600);
+  }
+  zh.addEventListener("input", function(){ schedule("zh"); });
+  en.addEventListener("input", function(){ schedule("en"); });
+  var unitSel = mask.querySelector("#ag-unit");
+  if(unitSel) unitSel.addEventListener("change", function(){
+    mask.querySelector("#ag-unit-custom").style.display = unitSel.value === "__custom" ? "" : "none";
+  });
+  mask.querySelector("#ag-cancel").addEventListener("click", function(){ mask.remove(); });
+  mask.querySelector("#ag-save").addEventListener("click", function(){
+    var nameZh = zh.value.trim(), nameEn = en.value.trim();
+    if(!nameZh && !nameEn){ toast("品名要填 Name is required"); return; }
+    var unit = kind === "fabric" ? "m"
+      : (unitSel.value === "__custom" ? (mask.querySelector("#ag-unit-custom").value.trim() || "pcs") : unitSel.value);
+    var prefix = kind === "fabric" ? "F" : "A";
+    var n = WH_CATALOG.length + 1, code;
+    do { code = prefix + ("000" + n).slice(-4); n++; } while(whItemByCode(code));
+    var item = { id: "item-" + uid(), code: code, kind: kind, nameZh: nameZh, nameEn: nameEn,
+      color: mask.querySelector("#ag-color").value.trim(),
+      spec: mask.querySelector("#ag-spec").value.trim(),
+      unit: unit, lowUnit: kind === "fabric" ? "metre" : unit, photo: "", active: true };
+    var file = mask.querySelector("#ag-photo").files[0];
+    function submit(){
+      apiJson("/api/warehouse-v2/sync", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operations: [{ client_id: "proc-goods-" + uid(),
+          type: "item_upsert", payload: { item: item, itemId: item.id } }] }) })
+      .then(function(j){
+        var r = j && j.results && j.results[0];
+        if(!r || !r.ok) throw new Error((r && (r.detail || r.error)) || "保存失败 Save failed");
+        WH_CATALOG.push(normalizeWhItem(item));
+        try{ localStorage.setItem(WH_CATALOG_KEY, JSON.stringify(WH_CATALOG)); }catch(e){}
+        applyWhItemToRow(row, whItemByCode(code));
+        save(); mask.remove(); renderRows();
+        toast("✓ 已新增并选中 " + code + " Saved & selected");
+        fetchWhCatalog();
+      }).catch(function(err){ toast(errReason(err) || err.message || "保存失败 Save failed", 5000); });
+    }
+    if(file){
+      var reader = new FileReader();
+      reader.onload = function(){
+        var img = new Image();
+        img.onload = function(){
+          var scale = Math.min(1, 700 / Math.max(img.width, img.height));
+          var cv = document.createElement("canvas");
+          cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
+          cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+          item.photo = cv.toDataURL("image/jpeg", 0.7); submit();
+        };
+        img.onerror = submit; img.src = reader.result;
+      };
+      reader.onerror = submit; reader.readAsDataURL(file);
+    } else submit();
+  });
 }
 function renderRows(){
   var host = $("cat-sections");
@@ -1322,6 +1416,16 @@ function bindRows(){
           var nm = card.querySelector(".subname");
           if(nm) nm.textContent = (row.sub || getCat(row.cat).zh) + (row.name ? " · " + row.name : "");
         }
+      });
+    });
+    var addGoodsBtn = card.querySelector("[data-add-goods]");
+    if(addGoodsBtn) addGoodsBtn.addEventListener("click", function(){ openAddGoods(row); });
+    var whSearch = card.querySelector("[data-wh-search]");
+    if(whSearch) whSearch.addEventListener("input", function(){
+      var q = whSearch.value.trim().toLowerCase();
+      var selEl = card.querySelector('[data-k="warehouse_item"]');
+      Array.prototype.forEach.call(selEl.options, function(o){
+        o.hidden = !!q && o.textContent.toLowerCase().indexOf(q) < 0 && o.value !== selEl.value;
       });
     });
     card.querySelector("[data-del-row]").addEventListener("click", function(){
@@ -3296,7 +3400,7 @@ function initCloud(){
      settings page, so no entry on the main page there (marker only). -->
 <script>
 (function(){
-  var ZPTB_PAGE_VERSION = '2026.12.28.11';
+  var ZPTB_PAGE_VERSION = '2026.12.28.12';
   window.ZPTB_PAGE_VERSION = ZPTB_PAGE_VERSION;
   var latest = null, checking = false;
   var css = document.createElement('style');
